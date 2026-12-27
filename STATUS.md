@@ -61,6 +61,23 @@ Not checked: clicking, drag and drop and uploads in a real browser window;
 the Gatekeeper and SmartScreen warnings on a browser download; `setup` on a
 PC without the firewall rules; the Intel Mac and Linux builds.
 
+## v0.3.0 release check (2026-12-27)
+
+The published v0.3.0 files, built on the Mac (macOS, Linux) and the PC
+(Windows), on the same pair over USB4. One run each.
+
+| Direction | Test | Plain | `--encrypt` |
+|---|---|---|---|
+| PC → Mac | bench, 8 GiB | 24.9 Gb/s | 26.9 Gb/s |
+| Mac → PC | bench, 8 GiB | 10.2 Gb/s | 10.2 Gb/s |
+| PC → Mac | 4 GiB file | 23.5 Gb/s | 22.0 Gb/s |
+
+SHA-256 of the received files matched. Both machines copied their usb4xfer
+config folder on the first run and stayed paired, discovery (`peers`,
+`--to auto`) worked, and `doctor` on the PC accepted the `usb4xfer*`
+firewall rules. Not tested: a direct Ethernet cable, the share page with
+this version, the Intel Mac and Linux builds.
+
 ## What works
 
 - **`cablecopy app`**: the GUI, a page in the default browser served on

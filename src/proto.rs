@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The usb4xfer wire protocol.
+//! The cablecopy wire protocol.
 //!
 //! Every message is a frame: `type u8 | length u32 (big endian) | payload`.
 //!
@@ -61,7 +61,7 @@ pub enum ProtoError {
     Io(#[from] io::Error),
     #[error("frame too large: type {typ} length {len} > {max}")]
     TooLarge { typ: u8, len: u32, max: u32 },
-    #[error("bad magic (not a usb4xfer peer?)")]
+    #[error("bad magic (not a cablecopy peer?)")]
     BadMagic,
     #[error("bad hello length {0}")]
     BadHelloLen(usize),
@@ -183,7 +183,7 @@ impl ChunkHeader {
 /// hashing and resume), but handing the socket 8 MiB at a time is slower:
 /// measured on the Windows USB4 link, a sender writing 8 MiB per call
 /// reached 22-24.8 Gb/s, and 512 KiB-2 MiB per call 25.1-25.3 Gb/s.
-/// `USB4XFER_IO_MAX` (or `TBXFER_IO_MAX`; e.g. "256KiB") overrides it, for
+/// `CABLECOPY_IO_MAX` (or the former `USB4XFER_IO_MAX`, `TBXFER_IO_MAX`; e.g. "256KiB") overrides it, for
 /// measuring.
 pub const DEFAULT_IO_MAX: usize = 1 << 20;
 

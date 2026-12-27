@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `usb4xfer setup`: configures the OS for usb4xfer with a single admin approval.
+//! `cablecopy setup`: configures the OS for cablecopy with a single admin approval.
 //!
 //! Windows: shows a UAC prompt, then adds inbound firewall rules for TCP
-//! (transfers), UDP (discovery) and TCP for `usb4xfer web` limited to link-local peers
+//! (transfers), UDP (discovery) and TCP for `cablecopy web` limited to link-local peers
 //! (169.254.0.0/16, fe80::/10), and marks the USB4/Thunderbolt network as
 //! Private. macOS: checks the application firewall and the Thunderbolt Bridge
 //! service, and fixes them through the standard admin password dialog only if
@@ -13,12 +13,19 @@ use std::process::Command;
 
 /// Link-local ranges the firewall rules are limited to.
 pub const REMOTE_SCOPE: &str = "169.254.0.0/16,fe80::/10";
-pub const RULE_TCP: &str = "usb4xfer";
-pub const RULE_UDP: &str = "usb4xfer-discovery";
-pub const RULE_WEB: &str = "usb4xfer-web";
-/// Rules made by `setup` under the former name, tbxfer: replaced by the
+pub const RULE_TCP: &str = "cablecopy";
+pub const RULE_UDP: &str = "cablecopy-discovery";
+pub const RULE_WEB: &str = "cablecopy-web";
+/// Rules made by `setup` under the former names, usb4xfer and tbxfer: replaced by the
 /// rules above when `setup` runs, removed by `setup --undo`.
-pub const OLD_RULES: [&str; 3] = ["tbxfer", "tbxfer-discovery", "tbxfer-web"];
+pub const OLD_RULES: [&str; 6] = [
+    "usb4xfer",
+    "usb4xfer-discovery",
+    "usb4xfer-web",
+    "tbxfer",
+    "tbxfer-discovery",
+    "tbxfer-web",
+];
 
 pub struct Opts {
     pub undo: bool,
@@ -63,7 +70,7 @@ pub fn windows_script(port: u16, undo: bool, metric_ifs: &[u32]) -> String {
         );
     }
     if undo {
-        s += "Write-Output 'removed firewall rules usb4xfer, usb4xfer-discovery, usb4xfer-web (and tbxfer, tbxfer-discovery, tbxfer-web)'\n";
+        s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web (and those of the former names usb4xfer and tbxfer)'\n";
         s += "foreach ($x in (Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'USB4|Thunderbolt' })) {\n\
                 $i = Get-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue\n\
                 if ($i -and $i.AutomaticMetric -ne 'Enabled') {\n\
@@ -82,16 +89,16 @@ pub fn windows_script(port: u16, undo: bool, metric_ifs: &[u32]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     s += &format!(
-        "New-NetFirewallRule -DisplayName {tcp} -Description 'usb4xfer file transfer over Thunderbolt/USB4' \
+        "New-NetFirewallRule -DisplayName {tcp} -Description 'cablecopy file transfer over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress {remote} -Profile Any | Out-Null\n\
          Write-Output 'added firewall rule {tcpn}: inbound TCP {port} from link-local peers'\n\
-         New-NetFirewallRule -DisplayName {udpr} -Description 'usb4xfer peer discovery' \
+         New-NetFirewallRule -DisplayName {udpr} -Description 'cablecopy peer discovery' \
          -Direction Inbound -Action Allow -Protocol UDP -LocalPort {udp} -RemoteAddress {remote} -Profile Any | Out-Null\n\
          Write-Output 'added firewall rule {udpn}: inbound UDP {udp} from link-local peers'\n\
-         New-NetFirewallRule -DisplayName {webr} -Description 'usb4xfer web: browser downloads over Thunderbolt/USB4' \
+         New-NetFirewallRule -DisplayName {webr} -Description 'cablecopy web: browser downloads over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {webn}: inbound TCP {web} (usb4xfer web) from link-local peers'\n",
-        web = usb4xfer::web::WEB_PORT,
+         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from link-local peers'\n",
+        web = cablecopy::web::WEB_PORT,
         webr = ps_quote(RULE_WEB),
         webn = RULE_WEB,
         tcp = ps_quote(RULE_TCP),
@@ -193,7 +200,7 @@ fn setup_windows(o: &Opts) -> Result<()> {
     }
     // Relaunch ourselves elevated: Windows shows the UAC prompt.
     let exe = std::env::current_exe()?;
-    let log = std::env::temp_dir().join(format!("usb4xfer-setup-{}.log", std::process::id()));
+    let log = std::env::temp_dir().join(format!("cablecopy-setup-{}.log", std::process::id()));
     let _ = std::fs::remove_file(&log);
     let mut args = vec![
         "setup".to_string(),
@@ -318,7 +325,7 @@ pub fn mtu_plan(
     if want > TESTED_MTU {
         notes.push(format!(
             "warning: MTU {want} is above {TESTED_MTU}, the largest value tested with a Windows peer; \
-             the Windows USB4 adapter may drop larger frames. `usb4xfer setup --undo` restores {MAC_DEFAULT_MTU}"
+             the Windows USB4 adapter may drop larger frames. `cablecopy setup --undo` restores {MAC_DEFAULT_MTU}"
         ));
     }
     match now {
@@ -356,17 +363,17 @@ pub fn macos_plan(
         if listed {
             cmds.push(format!("{fw} --remove {}", sh_quote(exe)));
         } else {
-            notes.push("usb4xfer is not in the application firewall list; nothing to undo".into());
+            notes.push("cablecopy is not in the application firewall list; nothing to undo".into());
         }
         notes.push("the Thunderbolt Bridge service is left in place".into());
         return (notes, cmds);
     }
     if fw_on {
         if listed && !fw_apps.contains("Block incoming connections") {
-            notes.push("application firewall is on and already allows usb4xfer".into());
+            notes.push("application firewall is on and already allows cablecopy".into());
         } else {
             notes.push(
-                "application firewall is on: allowing incoming connections for usb4xfer".into(),
+                "application firewall is on: allowing incoming connections for cablecopy".into(),
             );
             cmds.push(format!("{fw} --add {}", sh_quote(exe)));
             cmds.push(format!("{fw} --unblockapp {}", sh_quote(exe)));
@@ -411,7 +418,7 @@ fn setup_macos(o: &Opts) -> Result<()> {
         &exe,
         o.undo,
     );
-    let dev = usb4xfer::netif::list()
+    let dev = cablecopy::netif::list()
         .unwrap_or_default()
         .into_iter()
         .find(|i| i.description == "Thunderbolt Bridge")
@@ -444,7 +451,7 @@ fn setup_macos(o: &Opts) -> Result<()> {
         "do shell script {} with administrator privileges with prompt {}",
         applescript_quote(&joined),
         applescript_quote(
-            "usb4xfer needs to change network settings for Thunderbolt file transfer."
+            "cablecopy needs to change network settings for Thunderbolt file transfer."
         )
     );
     let r = Command::new("osascript").args(["-e", &script]).output()?;
@@ -458,7 +465,7 @@ fn setup_macos(o: &Opts) -> Result<()> {
     if cmds.iter().any(|c| c.contains("-setMTU")) {
         // The bridge passes its MTU on to its member ports; report them.
         std::thread::sleep(std::time::Duration::from_millis(500));
-        for it in usb4xfer::netif::list().unwrap_or_default() {
+        for it in cablecopy::netif::list().unwrap_or_default() {
             if it.description == "Thunderbolt Bridge" || it.reason.starts_with("member of") {
                 println!("  {} mtu {}", it.name, it.mtu);
             }
@@ -564,7 +571,7 @@ pub fn linux_plan(
             }
         }
         notes.push(format!(
-            "ufw is installed; if it is active, allow usb4xfer from link-local peers:\n      {}",
+            "ufw is installed; if it is active, allow cablecopy from link-local peers:\n      {}",
             lines.join("\n      ")
         ));
     }
@@ -591,15 +598,15 @@ fn have(cmd: &str) -> bool {
 }
 
 fn setup_linux(o: &Opts) -> Result<()> {
-    let ifs: Vec<LinuxIf> = usb4xfer::netif::list()
+    let ifs: Vec<LinuxIf> = cablecopy::netif::list()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| i.kind == usb4xfer::netif::Kind::Thunderbolt)
+        .filter(|i| i.kind == cablecopy::netif::Kind::Thunderbolt)
         .map(|i| LinuxIf {
             ll4: i
                 .addrs
                 .iter()
-                .any(|a| usb4xfer::netif::is_link_local4(&a.ip)),
+                .any(|a| cablecopy::netif::is_link_local4(&a.ip)),
             name: i.name,
             mtu: i.mtu,
             up: i.up,
@@ -641,8 +648,8 @@ fn setup_linux(o: &Opts) -> Result<()> {
     if !st.success() {
         bail!("setup failed ({st}); nothing else was changed. The commands were:\n  {joined}");
     }
-    for i in usb4xfer::netif::list().unwrap_or_default() {
-        if i.kind == usb4xfer::netif::Kind::Thunderbolt {
+    for i in cablecopy::netif::list().unwrap_or_default() {
+        if i.kind == cablecopy::netif::Kind::Thunderbolt {
             println!("  {} mtu {}", i.name, i.mtu);
         }
     }
@@ -733,8 +740,8 @@ mod tests {
     #[test]
     fn quoting() {
         assert_eq!(
-            ps_quote("C:\\Users\\O'Neil\\usb4xfer.exe"),
-            "'C:\\Users\\O''Neil\\usb4xfer.exe'"
+            ps_quote("C:\\Users\\O'Neil\\cablecopy.exe"),
+            "'C:\\Users\\O''Neil\\cablecopy.exe'"
         );
         assert_eq!(sh_quote("/a b/it's"), "'/a b/it'\\''s'");
         assert_eq!(
@@ -760,14 +767,14 @@ mod tests {
         let u = windows_script(46702, true, &[]);
         assert!(u.contains("Remove-NetFirewallRule") && !u.contains("New-NetFirewallRule"));
         assert!(u.contains("-AutomaticMetric Enabled"));
-        assert!(u.contains("-DisplayName 'usb4xfer-web'"));
+        assert!(u.contains("-DisplayName 'cablecopy-web'"));
         // Rules of the former name are removed too, and replaced by setup.
         for s in [&s, &u] {
             for r in OLD_RULES {
                 assert!(s.contains(&format!("Remove-NetFirewallRule -DisplayName '{r}' ")));
             }
         }
-        assert!(s.contains("New-NetFirewallRule -DisplayName 'usb4xfer' "));
+        assert!(s.contains("New-NetFirewallRule -DisplayName 'cablecopy' "));
         assert!(!s.contains("New-NetFirewallRule -DisplayName 'tbxfer"));
     }
 
@@ -825,7 +832,7 @@ mod tests {
 
     #[test]
     fn macos_plan_cases() {
-        let exe = "/Users/x/usb4xfer";
+        let exe = "/Users/x/cablecopy";
         let svcs_ok = "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nThunderbolt Bridge\n";
         let (_, c) = macos_plan("Firewall is disabled. (State = 0)", "", svcs_ok, exe, false);
         assert!(
@@ -835,9 +842,9 @@ mod tests {
 
         let (_, c) = macos_plan("Firewall is enabled. (State = 1)", "", svcs_ok, exe, false);
         assert_eq!(c.len(), 2);
-        assert!(c[0].contains("--add '/Users/x/usb4xfer'"));
+        assert!(c[0].contains("--add '/Users/x/cablecopy'"));
 
-        let listed = "ALF: total number of apps = 1\n1 :  /Users/x/usb4xfer\n \t ( Allow incoming connections )";
+        let listed = "ALF: total number of apps = 1\n1 :  /Users/x/cablecopy\n \t ( Allow incoming connections )";
         let (_, c) = macos_plan(
             "Firewall is enabled. (State = 1)",
             listed,
@@ -865,7 +872,7 @@ mod tests {
         let (_, c) = macos_plan("Firewall is enabled.", listed, svcs_ok, exe, true);
         assert_eq!(
             c,
-            ["/usr/libexec/ApplicationFirewall/socketfilterfw --remove '/Users/x/usb4xfer'"]
+            ["/usr/libexec/ApplicationFirewall/socketfilterfw --remove '/Users/x/cablecopy'"]
         );
     }
 }

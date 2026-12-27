@@ -50,15 +50,15 @@ jobs:
           - name: linux-amd64
             os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            bin: usb4xfer
+            bin: cablecopy
           - name: windows-amd64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            bin: usb4xfer.exe
+            bin: cablecopy.exe
           - name: darwin-arm64
             os: macos-latest
             target: aarch64-apple-darwin
-            bin: usb4xfer
+            bin: cablecopy
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -76,7 +76,7 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
-          name: usb4xfer-${{ matrix.name }}
+          name: cablecopy-${{ matrix.name }}
           path: target/${{ matrix.target }}/release/${{ matrix.bin }}
           if-no-files-found: error
           retention-days: 14

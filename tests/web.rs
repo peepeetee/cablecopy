@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `usb4xfer web` over loopback: key, ranged downloads, folder zips, uploads.
+//! `cablecopy web` over loopback: key, ranged downloads, folder zips, uploads.
 
+use cablecopy::server::OnExist;
+use cablecopy::web::{WebConfig, WebServer};
+use cablecopy::zipstream::{write_zip, zip_len, ZipEntry};
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempDir;
-use usb4xfer::server::OnExist;
-use usb4xfer::web::{WebConfig, WebServer};
-use usb4xfer::zipstream::{write_zip, zip_len, ZipEntry};
 use xxhash_rust::xxh3::xxh3_64;
 
 struct Resp {
@@ -106,7 +106,7 @@ fn start_with(on_exist: OnExist) -> Fixture {
     fs::write(share.join("sub/ü x.txt"), b"hello").unwrap();
     fs::write(share.join("sub/deeper/r.bin"), random_vec(300_000)).unwrap();
     fs::write(share.join("sub/zero"), b"").unwrap();
-    fs::write(share.join("x.usb4xfer-part-abc"), b"partial").unwrap();
+    fs::write(share.join("x.cablecopy-part-abc"), b"partial").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/hosts", share.join("link")).unwrap();
     let srv = WebServer::new(WebConfig {
@@ -162,7 +162,7 @@ fn key_is_required() {
     assert!(String::from_utf8_lossy(&r.body).contains("not right"));
     // A wrong cookie does not count either.
     let mut c = Conn::new(&f.addr);
-    let r = c.req("GET", "/", &[("Cookie", "usb4xfer_session=nope")], b"");
+    let r = c.req("GET", "/", &[("Cookie", "cablecopy_session=nope")], b"");
     assert_eq!(r.code, 401);
     // Typed key: case and a dash do not matter.
     let cookie = login(&mut c, "K7M-2QP");
@@ -182,7 +182,7 @@ fn listing_and_ranges() {
     let page = String::from_utf8(c.req("GET", "/", &ck, b"").body).unwrap();
     assert!(page.contains("big.bin") && page.contains("/b/share/sub"));
     assert!(page.contains("/z/share/sub"));
-    assert!(!page.contains("usb4xfer-part"), "partial files are hidden");
+    assert!(!page.contains("cablecopy-part"), "partial files are hidden");
     assert!(!page.contains(">link<"), "symlinks are hidden");
     let sub = String::from_utf8(c.req("GET", "/b/share/sub", &ck, b"").body).unwrap();
     assert!(sub.contains("/f/share/sub/%C3%BC%20x.txt"), "{sub}");
@@ -256,7 +256,7 @@ fn listing_and_ranges() {
         "/f/share/../share/big.bin",
         "/f/share/%2e%2e/x",
         "/f/share/link",
-        "/f/share/x.usb4xfer-part-abc",
+        "/f/share/x.cablecopy-part-abc",
         "/f/nope/big.bin",
         "/f/share/sub%2F..%2F..%2Fx",
     ] {
@@ -395,7 +395,7 @@ fn uploads() {
         "%2Fabs",
         "a%2F..%2F..%2Fb",
         "",
-        "x.usb4xfer-part-1",
+        "x.cablecopy-part-1",
     ] {
         let mut c = Conn::new(&f.addr);
         let r = c.req("PUT", &format!("/upload?path={bad}"), &ck, b"nope");
@@ -405,7 +405,7 @@ fn uploads() {
     let leftovers: Vec<_> = fs::read_dir(up.join("photos"))
         .unwrap()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().contains("usb4xfer-part"))
+        .filter(|e| e.file_name().to_string_lossy().contains("cablecopy-part"))
         .collect();
     assert!(leftovers.is_empty());
 }
@@ -633,7 +633,7 @@ fn zip_of_a_selection() {
     for (body, code) in [
         (&b"b=share&n=..%2Fx"[..], 404),
         (b"b=share&n=link", 404),
-        (b"b=share&n=x.usb4xfer-part-abc", 404),
+        (b"b=share&n=x.cablecopy-part-abc", 404),
         (b"b=nope&n=big.bin", 404),
         (b"b=share", 400),
     ] {
@@ -736,7 +736,7 @@ fn previews_and_thumbnails() {
     assert_eq!(c.req("GET", "/v/share/big.bin", &ck, b"").code, 415);
     for bad in [
         "/v/share/link",
-        "/v/share/x.usb4xfer-part-abc",
+        "/v/share/x.cablecopy-part-abc",
         "/v/share/%2e%2e/share/p.png",
     ] {
         assert_eq!(c.req("GET", bad, &ck, b"").code, 404, "{bad}");
@@ -890,7 +890,7 @@ fn upload_into_the_folder_shown() {
     for bad in [
         "nope",
         "..%2Fx",
-        "sub%2F.usb4xfer-partial",
+        "sub%2F.cablecopy-partial",
         "sub%2Finner%2Fa.txt",
     ] {
         let mut c = Conn::new(&addr);

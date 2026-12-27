@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>usb4xfer</title>
+<title>cablecopy</title>
 <style>
 :root{--bg:#eef0f3;--side:#e4e7ec;--card:#fff;--fg:#1c1f24;--sub:#646b76;--line:#d9dde3;--acc:#2563eb;--acc2:#dbe7ff;--ok:#16803c;--warn:#b26a00;--bad:#c9302c;--hover:#f3f5f8}
 @media (prefers-color-scheme:dark){:root{--bg:#141619;--side:#1a1d21;--card:#202328;--fg:#e7e9ec;--sub:#99a0aa;--line:#30353c;--acc:#5b8fff;--acc2:#24324d;--ok:#3fbf6a;--warn:#e0a03a;--bad:#ff6b63;--hover:#272b31}}
@@ -80,7 +80,7 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
 </head>
 <body>
 <header>
-  <span class="logo">usb4xfer</span>
+  <span class="logo">cablecopy</span>
   <span class="me" id="me"></span>
   <button class="small" id="quit" title="Stop the app">Quit</button>
 </header>
@@ -163,7 +163,7 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
 
   <section id="t-share" class="hide">
     <div class="card">
-      <p style="margin-top:0">For a computer without usb4xfer: it opens an address in its browser to download from and upload to this machine's receive folder (and can download usb4xfer itself).</p>
+      <p style="margin-top:0">For a computer without cablecopy: it opens an address in its browser to download from and upload to this machine's receive folder (and can download cablecopy itself).</p>
       <div class="row"><button class="primary" id="son">Start sharing</button><button id="soff" class="hide">Stop sharing</button></div>
       <div id="sinfo" class="hide" style="margin-top:14px">
         <div class="sub">On the other computer, open:</div>
@@ -188,7 +188,7 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){retur
 function hb(n){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?2:1):n)+' '+u[i]}
 function toast(m){var t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove('on')},3500)}
 function api(method,path,body){return fetch(path,{method:method,headers:{'X-Token':T,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}).then(function(r){return r.json().catch(function(){return{error:'HTTP '+r.status}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
-if(!T){document.body.innerHTML='<p style="padding:24px">Open usb4xfer from the address it printed (it carries the access token).</p>';return}
+if(!T){document.body.innerHTML='<p style="padding:24px">Open cablecopy from the address it printed (it carries the access token).</p>';return}
 
 document.querySelectorAll('.tab').forEach(function(b){b.onclick=function(){tab=b.dataset.t;document.querySelectorAll('.tab').forEach(function(x){x.classList.toggle('on',x===b)});['send','receive','doctor','share'].forEach(function(k){$('t-'+k).classList.toggle('hide',k!==tab)})}});
 
@@ -198,7 +198,7 @@ $('other').oninput=function(){if($('other').value.trim()){sel=null}renderPeers()
 
 function renderPeers(){var ps=S.peers||[],h='';
 if(!sel&&!$('other').value.trim()&&ps.length===1&&!renderPeers.auto){sel=ps[0].addr;renderPeers.auto=1}
-if(!ps.length)h='<div class="empty">'+(S.discovery===false?'Discovery is off.':'No other machine found yet. Run usb4xfer (serve or app, receiving) on the other machine and connect the cable.')+'</div>';
+if(!ps.length)h='<div class="empty">'+(S.discovery===false?'Discovery is off.':'No other machine found yet. Run cablecopy (serve or app, receiving) on the other machine and connect the cable.')+'</div>';
 ps.forEach(function(p){var mtu=p.mtu?('MTU '+p.mtu):'MTU ?';
 h+='<div class="peer'+(p.addr===sel?' sel':'')+'" data-a="'+esc(p.addr)+'"><div class="n"><span>'+esc(p.name)+'</span><span class="badge '+(p.paired?'ok':'no')+'">'+(p.paired?'paired':'not paired')+'</span></div>'+
 '<div class="d">'+esc(p.os)+' · '+esc(mtu)+' · via '+esc(p.iface)+'</div><div class="d">'+esc(p.addrs.join(', '))+'</div>'+
@@ -288,13 +288,13 @@ $('sact').innerHTML=(s.active||[]).map(function(x){return '<div class="sub">'+(x
 $('son').onclick=function(){$('serr').textContent='';api('POST','/api/share',{on:true}).then(refresh).catch(function(e){$('serr').textContent=e.message})};
 $('soff').onclick=function(){api('POST','/api/share',{on:false}).then(refresh)};
 
-$('quit').onclick=function(){if(!confirm('Stop usb4xfer? Receiving and sharing stop too.'))return;api('POST','/api/quit').then(function(){document.body.innerHTML='<p style="padding:24px">usb4xfer has stopped. You can close this tab.</p>'})};
+$('quit').onclick=function(){if(!confirm('Stop cablecopy? Receiving and sharing stop too.'))return;api('POST','/api/quit').then(function(){document.body.innerHTML='<p style="padding:24px">cablecopy has stopped. You can close this tab.</p>'})};
 
 function render(){$('me').textContent=S.host+' · '+S.os+' · v'+S.version;
 $('mine').innerHTML=esc(S.host)+'<br>key '+esc(S.key)+'<br>paired with: '+((S.paired||[]).map(function(p){return esc(p.name)}).join(', ')||'nobody yet');
 renderPeers();renderSend();renderJobs();renderReceive();renderPair();renderDoctor();renderShare()}
 var failing=0;
-function refresh(){return api('GET','/api/state').then(function(j){S=j;failing=0;render()}).catch(function(){if(++failing==3)toast('Lost the connection to usb4xfer')})}
+function refresh(){return api('GET','/api/state').then(function(j){S=j;failing=0;render()}).catch(function(){if(++failing==3)toast('Lost the connection to cablecopy')})}
 refresh();setInterval(refresh,700);
 })();
 </script>

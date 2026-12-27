@@ -1,5 +1,5 @@
 /target/
 /dist/
-*.usb4xfer-part-*
+*.cablecopy-part-*
 *.tbxfer-part-*
 /logs/

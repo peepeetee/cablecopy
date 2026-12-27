@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `usb4xfer app`: a desktop-style window in the default browser, served on
+//! `cablecopy app`: a desktop-style window in the default browser, served on
 //! 127.0.0.1 only.
 //!
 //! The page is one HTML file with no outside assets. It talks to a small
@@ -14,6 +14,17 @@
 //! are uploaded into a staging folder first and sent from there.
 
 use anyhow::{bail, Context, Result};
+use cablecopy::auth::{self, Auth, PeerRec};
+use cablecopy::client::{self, Security, SendOptions, DEFAULT_STREAMS};
+use cablecopy::connect::{self, Target};
+use cablecopy::discovery::{self, Beacon};
+use cablecopy::netif;
+use cablecopy::plan::DEFAULT_CHUNK_SIZE;
+use cablecopy::proto;
+use cablecopy::sanitize::safe_join;
+use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION};
+use cablecopy::util::{hostname, random_bytes, show_path};
+use cablecopy::web::{self, read_request, Req, WebConfig, WebServer};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -24,17 +35,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-use usb4xfer::auth::{self, Auth, PeerRec};
-use usb4xfer::client::{self, Security, SendOptions, DEFAULT_STREAMS};
-use usb4xfer::connect::{self, Target};
-use usb4xfer::discovery::{self, Beacon};
-use usb4xfer::netif;
-use usb4xfer::plan::DEFAULT_CHUNK_SIZE;
-use usb4xfer::proto;
-use usb4xfer::sanitize::safe_join;
-use usb4xfer::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION};
-use usb4xfer::util::{hostname, random_bytes, show_path};
-use usb4xfer::web::{self, read_request, Req, WebConfig, WebServer};
 
 const PAGE: &str = include_str!("app.html");
 /// Log lines kept for the receive panel.
@@ -65,7 +65,7 @@ pub struct AppConfig {
     pub stage_root: PathBuf,
     /// Command for the doctor panel; empty turns it off.
     pub doctor_cmd: Vec<String>,
-    /// usb4xfer binaries offered by "Share via browser", as (name, file).
+    /// cablecopy binaries offered by "Share via browser", as (name, file).
     pub apps: Vec<(String, PathBuf)>,
     /// File dialog command (tests); empty: the OS dialog.
     pub pick_cmd: Vec<String>,
@@ -156,7 +156,7 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
     if addrs.lock().unwrap().is_empty() {
         if let Some(a) = in_use {
             bail!(
-                "port {port} is in use on {} (is `usb4xfer serve` or another usb4xfer app running?)",
+                "port {port} is in use on {} (is `cablecopy serve` or another cablecopy app running?)",
                 netif::host_string(&a)
             );
         }
@@ -453,7 +453,7 @@ impl App {
         }
     }
 
-    fn logger(self: &Arc<Self>) -> usb4xfer::server::Logger {
+    fn logger(self: &Arc<Self>) -> cablecopy::server::Logger {
         let log = self.log.clone();
         Arc::new(move |s: String| {
             let mut l = log.lock().unwrap();
@@ -556,7 +556,7 @@ impl App {
         }
         // A listed peer, by any of its addresses (with or without the
         // port): its name, and its addresses with the chosen one first.
-        let ip = netif::with_port(to, usb4xfer::DEFAULT_PORT)
+        let ip = netif::with_port(to, cablecopy::DEFAULT_PORT)
             .parse::<SocketAddr>()
             .ok()
             .map(|a| a.ip());
@@ -569,7 +569,7 @@ impl App {
             ts.sort_by_key(|t| !(t.dial_string() == to || Some(t.addr.ip()) == ip));
             return Ok((s.beacon.host.clone(), ts));
         }
-        let addr = netif::with_port(to, usb4xfer::DEFAULT_PORT);
+        let addr = netif::with_port(to, cablecopy::DEFAULT_PORT);
         let ts = connect::targets_for(&addr).map_err(|e| format!("{addr}: {e}"))?;
         Ok((addr, ts))
     }
@@ -1452,11 +1452,11 @@ pub struct AppArgs {
 
 pub fn cmd_app(a: AppArgs) -> Result<()> {
     let exe = std::env::current_exe().ok();
-    let stage_root = std::env::temp_dir().join(format!("usb4xfer-app-{}", std::process::id()));
+    let stage_root = std::env::temp_dir().join(format!("cablecopy-app-{}", std::process::id()));
     let app = App::new(AppConfig {
         port: a.port,
         dir: a.dir.unwrap_or_else(crate::default_dir),
-        recv_port: usb4xfer::DEFAULT_PORT,
+        recv_port: cablecopy::DEFAULT_PORT,
         bind: None,
         web_port: crate::web_port(),
         auth: crate::load_auth()?,
@@ -1476,7 +1476,7 @@ pub fn cmd_app(a: AppArgs) -> Result<()> {
             eprintln!("receive: {e}");
         }
     }
-    println!("usb4xfer app: {url}");
+    println!("cablecopy app: {url}");
     println!("(only this computer can open it; keep this window open, Ctrl-C or Quit in the page to stop)");
     if !a.no_browser {
         open_browser(&url);
@@ -1657,7 +1657,7 @@ mod tests {
         let t = app();
         let (c, body) = http(t.port, "GET", "/", &[], b"");
         assert_eq!(c, 200);
-        assert!(body.contains("<title>usb4xfer</title>"));
+        assert!(body.contains("<title>cablecopy</title>"));
         assert!(
             !body.contains(t.app.token()),
             "the page must not carry the token"
@@ -1926,7 +1926,7 @@ mod tests {
         write!(c, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
-        assert!(out.contains("usb4xfer app window"), "{out}");
+        assert!(out.contains("cablecopy app window"), "{out}");
         let s = t.ok("POST", "/api/share", json!({"on": false}));
         assert_eq!(s["on"], false);
     }

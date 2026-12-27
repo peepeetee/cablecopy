@@ -1,5 +1,5 @@
 [package]
-name = "usb4xfer"
+name = "cablecopy"
 version = "0.2.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -12,7 +12,7 @@ categories = ["command-line-utilities", "network-programming"]
 path = "src/lib.rs"
 
 [[bin]]
-name = "usb4xfer"
+name = "cablecopy"
 path = "src/main.rs"
 
 [dependencies]

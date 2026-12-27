@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `usb4xfer web`: start the browser server, print what to open on the other
+//! `cablecopy web`: start the browser server, print what to open on the other
 //! computer, and show live transfer progress.
 
 use crate::{default_dir, logln, start_listeners};
 use anyhow::{bail, Context, Result};
+use cablecopy::util::{gbps, hostname, human_bytes};
+use cablecopy::web::{self, WebConfig, WebServer};
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -11,8 +13,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use usb4xfer::util::{gbps, hostname, human_bytes};
-use usb4xfer::web::{self, WebConfig, WebServer};
 
 fn url(ip: &IpAddr, port: u16, key: &str) -> String {
     format!("http://{ip}:{port}/?k={key}")
@@ -37,7 +37,7 @@ pub struct WebArgs {
     pub port: u16,
     pub upload_dir: Option<PathBuf>,
     pub no_upload: bool,
-    pub on_exist: usb4xfer::server::OnExist,
+    pub on_exist: cablecopy::server::OnExist,
     pub key: Option<String>,
     pub any: bool,
     pub bind: Option<String>,
@@ -98,7 +98,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         bind.as_deref(),
         move |ln| s2.serve(ln),
         Arc::new(move |a: &SocketAddr| {
-            logln(format!("listening on {}", usb4xfer::netif::dial_string(a)));
+            logln(format!("listening on {}", cablecopy::netif::dial_string(a)));
             if a.is_ipv4() {
                 v4c.lock().unwrap().push(a.ip());
                 if shownc.load(Ordering::Relaxed) {
@@ -110,16 +110,16 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
 
     println!();
     for r in &roots {
-        println!("sharing   {}", usb4xfer::util::show_path(r));
+        println!("sharing   {}", cablecopy::util::show_path(r));
     }
     match srv.upload_dir() {
-        Some(d) => println!("uploads   {}", usb4xfer::util::show_path(d)),
+        Some(d) => println!("uploads   {}", cablecopy::util::show_path(d)),
         None => println!("uploads   off"),
     }
     let addrs: Vec<IpAddr> = v4.lock().unwrap().clone();
     // With --any we listen on 0.0.0.0: list the link addresses instead.
     let shown_addrs: Vec<IpAddr> = if addrs.iter().any(|a| a.is_unspecified()) {
-        let c = usb4xfer::netif::candidates().unwrap_or_default();
+        let c = cablecopy::netif::candidates().unwrap_or_default();
         let v: Vec<IpAddr> = c.iter().filter_map(|i| i.ipv4()).map(IpAddr::V4).collect();
         if v.is_empty() {
             vec![IpAddr::from([127, 0, 0, 1])]
@@ -143,10 +143,12 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     println!();
     println!("  Access key: {key}   (asked for if the address is typed without ?k=)");
     println!("  If the page does not load from a Windows PC running Tailscale (or another VPN),");
-    println!("  the VPN is taking 169.254.x.x traffic. Fix: `usb4xfer setup` on that PC, or in an");
+    println!(
+        "  the VPN is taking 169.254.x.x traffic. Fix: `cablecopy setup` on that PC, or in an"
+    );
     println!("  admin PowerShell there:");
     println!("      {}", crate::doctor::WIN_METRIC_FIX_ANY);
-    println!("  `usb4xfer doctor` on either side checks the route and the firewall.");
+    println!("  `cablecopy doctor` on either side checks the route and the firewall.");
     println!();
     crate::doctor::web_route_hint();
     shown.store(true, Ordering::Relaxed);

@@ -4,7 +4,7 @@ Needs Rust (stable, via [rustup](https://rustup.rs)).
 
 ```sh
 cargo test --release && cargo clippy --all-targets -- -D warnings
-cargo build --release                      # -> target/release/usb4xfer
+cargo build --release                      # -> target/release/cablecopy
 
 # Windows exe from a Mac (no MinGW needed): Zig + cargo-zigbuild
 rustup target add x86_64-pc-windows-gnu

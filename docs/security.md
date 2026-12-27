@@ -1,16 +1,16 @@
 # Security
 
 **Pairing.** Each machine makes an Ed25519 identity on first use, kept in
-its config folder (`~/Library/Application Support/usb4xfer` on macOS,
-`%APPDATA%\usb4xfer` on Windows, `~/.config/usb4xfer` on Linux;
-`USB4XFER_CONFIG_DIR` overrides; a `tbxfer` folder of the former name is
-copied on first use). `usb4xfer pair` on one machine shows a 6-digit
-code; `usb4xfer pair --to auto` on the other asks for it. The code goes
+its config folder (`~/Library/Application Support/cablecopy` on macOS,
+`%APPDATA%\cablecopy` on Windows, `~/.config/cablecopy` on Linux;
+`CABLECOPY_CONFIG_DIR` overrides; a `usb4xfer` or `tbxfer` folder of a former name is
+copied on first use). `cablecopy pair` on one machine shows a 6-digit
+code; `cablecopy pair --to auto` on the other asks for it. The code goes
 through SPAKE2 (a password-authenticated key exchange: someone watching the
 cable learns nothing about the code, and someone actively attacking gets one
 guess per attempt; the pairing stops after 3 wrong codes), and the resulting
 key authenticates both identities, which each side stores in `peers.json`.
-`usb4xfer pair --list` shows the key fingerprints to compare;
+`cablecopy pair --list` shows the key fingerprints to compare;
 `--forget NAME` removes a machine. A running `serve` re-reads `peers.json`
 when it changes, so a pairing made in another window works at once (its
 log prints the new list).
@@ -35,14 +35,14 @@ memory-to-memory 27.6 Gb/s on one stream, 48.5 on two, 83 on four, against
 57–95 Gb/s unencrypted; the cable tops out near 25 Gb/s, so two streams keep
 up.
 
-`usb4xfer app` listens on 127.0.0.1 only. Its page carries no secrets; every
+`cablecopy app` listens on 127.0.0.1 only. Its page carries no secrets; every
 API call needs the random token from the address the app opened (kept in
 the `#t=` part, which browsers do not send to servers or in `Referer`), and
 requests whose `Host` or `Origin` is not 127.0.0.1/localhost on its port
 are refused (DNS rebinding). Any program running as you on the same
-computer could still talk to it, as it could run usb4xfer itself.
+computer could still talk to it, as it could run cablecopy itself.
 
-`usb4xfer web` is separate: it needs its access key, but serves plain HTTP,
+`cablecopy web` is separate: it needs its access key, but serves plain HTTP,
 meant for the direct cable only. Do not run `serve --any --open` on a shared
 network.
 

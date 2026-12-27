@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `usb4xfer web`: a small HTTP server so a computer without usb4xfer can
+//! `cablecopy web`: a small HTTP server so a computer without cablecopy can
 //! download and upload files with a browser over the Thunderbolt link.
 //!
 //! HTTP/1.1 with keep-alive, one thread per connection, std only. Every
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-/// Default TCP port for `usb4xfer web`.
+/// Default TCP port for `cablecopy web`.
 pub const WEB_PORT: u16 = 46704;
 /// Letters and digits that cannot be confused when read aloud or typed
 /// (no 0/o, 1/l/i).
@@ -39,9 +39,9 @@ pub struct WebConfig {
     /// Where uploads go; `None` turns uploads off.
     pub upload_dir: Option<PathBuf>,
     pub key: String,
-    /// usb4xfer binaries offered under "Get usb4xfer", as (name, file).
+    /// cablecopy binaries offered under "Get cablecopy", as (name, file).
     pub apps: Vec<(String, PathBuf)>,
-    /// Started by `usb4xfer app` (where the access key is shown).
+    /// Started by `cablecopy app` (where the access key is shown).
     pub from_app: bool,
     pub on_exist: OnExist,
     pub log: Logger,
@@ -104,7 +104,7 @@ pub fn new_key() -> String {
     out
 }
 
-/// Check a key chosen with `usb4xfer web --key`: 6 to 20 letters or digits
+/// Check a key chosen with `cablecopy web --key`: 6 to 20 letters or digits
 /// (case, spaces and dashes ignored). Returns it normalised.
 pub fn parse_key(k: &str) -> Result<String, String> {
     let n: String = k
@@ -290,7 +290,10 @@ fn html_escape(s: &str) -> String {
 
 /// Names we never list or serve: our own partial files.
 fn hidden(name: &str) -> bool {
-    name.contains(".usb4xfer-part-") || name.contains(".tbxfer-part-") || is_partial_dir(name)
+    name.contains(".cablecopy-part-")
+        || name.contains(".usb4xfer-part-")
+        || name.contains(".tbxfer-part-")
+        || is_partial_dir(name)
 }
 
 /// `--on-exist skip`: `dest` is a file with the same size, the same time
@@ -337,17 +340,17 @@ fn app_label(name: &str) -> String {
     }
 }
 
-/// Release file names that "Get usb4xfer" may offer from a `dist` folder.
+/// Release file names that "Get cablecopy" may offer from a `dist` folder.
 const APP_NAMES: &[&str] = &[
-    "usb4xfer-darwin-arm64",
-    "usb4xfer-darwin-amd64",
-    "usb4xfer-windows-amd64.exe",
-    "usb4xfer-windows-arm64.exe",
-    "usb4xfer-linux-amd64",
-    "usb4xfer-linux-arm64",
+    "cablecopy-darwin-arm64",
+    "cablecopy-darwin-amd64",
+    "cablecopy-windows-amd64.exe",
+    "cablecopy-windows-arm64.exe",
+    "cablecopy-linux-amd64",
+    "cablecopy-linux-arm64",
 ];
 
-/// The release name of this build, e.g. `usb4xfer-windows-amd64.exe`.
+/// The release name of this build, e.g. `cablecopy-windows-amd64.exe`.
 pub fn own_app_name() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -359,12 +362,12 @@ pub fn own_app_name() -> String {
         a => a,
     };
     format!(
-        "usb4xfer-{os}-{arch}{}",
+        "cablecopy-{os}-{arch}{}",
         if cfg!(windows) { ".exe" } else { "" }
     )
 }
 
-/// usb4xfer binaries to offer, as (download name, file): the running
+/// cablecopy binaries to offer, as (download name, file): the running
 /// executable under this build's release name, then release builds with
 /// the exact names in [`APP_NAMES`] from a `dist` folder next to or above
 /// it. Nothing else (no backups, no partial files) is ever offered.
@@ -712,7 +715,7 @@ impl WebServer {
             upload_dir,
             key: cfg.key,
             token,
-            cookie: "usb4xfer_session".into(),
+            cookie: "cablecopy_session".into(),
             apps: cfg.apps.clone(),
             from_app: cfg.from_app,
             log: cfg.log,
@@ -918,7 +921,7 @@ impl WebServer {
         let mut h = format!(
             "HTTP/1.1 {code} {}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\n\
              X-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n\
-             Server: usb4xfer\r\nConnection: {}\r\n",
+             Server: cablecopy\r\nConnection: {}\r\n",
             reason(code),
             if ctx.keep { "keep-alive" } else { "close" }
         );
@@ -1161,7 +1164,7 @@ impl WebServer {
                 Err(()) => return self.text(w, ctx, 404, "not found"),
             },
             None => {
-                zip_name = format!("{}-usb4xfer.zip", self.host);
+                zip_name = format!("{}-cablecopy.zip", self.host);
                 self.roots
                     .iter()
                     .try_for_each(|r| zip_entries(&r.path, &r.name, &mut entries))
@@ -1206,7 +1209,7 @@ impl WebServer {
 
     /// `PUT /upload?path=REL[&batch=B][&mtime=MS]`: the body is the file.
     /// With `Content-Range: bytes A-B/TOTAL` and `&id=ID` it is one chunk of
-    /// a resumable upload: chunks go to `NAME.usb4xfer-part-ID` (kept if the
+    /// a resumable upload: chunks go to `NAME.cablecopy-part-ID` (kept if the
     /// connection drops; `GET /api/upload` says how much is there) and the
     /// last one moves the file into place.
     fn upload(
@@ -1261,7 +1264,7 @@ impl WebServer {
             .unwrap_or_default();
         let (tmp, file) = match chunk {
             Some((a, _, _, id)) => {
-                let tmp = parent.join(format!("{fname}.usb4xfer-part-{id}"));
+                let tmp = parent.join(format!("{fname}.cablecopy-part-{id}"));
                 let f = match fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -1291,7 +1294,7 @@ impl WebServer {
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect();
-                let tmp = parent.join(format!("{fname}.usb4xfer-part-{suffix}"));
+                let tmp = parent.join(format!("{fname}.cablecopy-part-{suffix}"));
                 match fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -1520,7 +1523,7 @@ impl WebServer {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let tmp = dest.with_file_name(format!("{fname}.usb4xfer-part-{id}"));
+        let tmp = dest.with_file_name(format!("{fname}.cablecopy-part-{id}"));
         let have = fs::symlink_metadata(&tmp)
             .ok()
             .filter(|m| m.is_file())
@@ -1583,9 +1586,9 @@ impl WebServer {
     /// Where the access key is shown, as HTML.
     fn key_place(&self) -> &'static str {
         if self.from_app {
-            "in the usb4xfer app window on the other computer (Share via browser)"
+            "in the cablecopy app window on the other computer (Share via browser)"
         } else {
-            "in the terminal where <code>usb4xfer web</code> is running"
+            "in the terminal where <code>cablecopy web</code> is running"
         }
     }
 
@@ -2182,7 +2185,7 @@ mod tests {
 
     #[test]
     fn requests() {
-        let raw = b"\r\nGET /b/My%20Files/x?k=ab+c&z HTTP/1.1\r\nHost: h\r\nCookie: a=1; usb4xfer_session=tok\r\n\r\nPUT /upload HTTP/1.0\r\n\r\n";
+        let raw = b"\r\nGET /b/My%20Files/x?k=ab+c&z HTTP/1.1\r\nHost: h\r\nCookie: a=1; cablecopy_session=tok\r\n\r\nPUT /upload HTTP/1.0\r\n\r\n";
         let mut r = io::BufReader::new(&raw[..]);
         let q = read_request(&mut r).unwrap().unwrap();
         assert_eq!(
@@ -2191,7 +2194,7 @@ mod tests {
         );
         assert_eq!(q.q("k"), Some("ab c"));
         assert_eq!(q.q("z"), Some(""));
-        assert_eq!(q.cookie("usb4xfer_session"), Some("tok"));
+        assert_eq!(q.cookie("cablecopy_session"), Some("tok"));
         assert_eq!(q.header("HOST"), Some("h"));
         assert!(q.keep_alive);
         let q2 = read_request(&mut r).unwrap().unwrap();
@@ -2201,20 +2204,20 @@ mod tests {
 
     #[test]
     fn app_names() {
-        assert_eq!(app_label("usb4xfer-windows-amd64.exe"), "Windows (x64)");
-        assert_eq!(app_label("usb4xfer-darwin-arm64"), "macOS (Apple silicon)");
+        assert_eq!(app_label("cablecopy-windows-amd64.exe"), "Windows (x64)");
+        assert_eq!(app_label("cablecopy-darwin-arm64"), "macOS (Apple silicon)");
         let d = tempfile::TempDir::new().unwrap();
         let bin = d.path().join("bin");
         fs::create_dir_all(bin.join("dist")).unwrap();
-        fs::write(bin.join("usb4xfer"), b"x").unwrap();
+        fs::write(bin.join("cablecopy"), b"x").unwrap();
         for n in [
-            "usb4xfer-prev-20261216.exe",
-            "usb4xfer-prev-1",
-            "dist/usb4xfer-windows-amd64.exe.usb4xfer-part-1",
-            "dist/usb4xfer-windows-amd64-old.exe",
+            "cablecopy-prev-20261216.exe",
+            "cablecopy-prev-1",
+            "dist/cablecopy-windows-amd64.exe.cablecopy-part-1",
+            "dist/cablecopy-windows-amd64-old.exe",
             "dist/notes.txt",
-            "dist/usb4xfer-windows-amd64.exe",
-            "dist/usb4xfer-linux-arm64",
+            "dist/cablecopy-windows-amd64.exe",
+            "dist/cablecopy-linux-arm64",
         ] {
             fs::write(bin.join(n), b"x").unwrap();
         }
@@ -2222,11 +2225,11 @@ mod tests {
         // Pretend our own release name is also in dist: the running
         // executable wins.
         fs::write(bin.join("dist").join(&own), b"dist copy").unwrap();
-        let apps = find_apps(&bin.join("usb4xfer"));
+        let apps = find_apps(&bin.join("cablecopy"));
         let names: Vec<&str> = apps.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(apps[0], (own.clone(), bin.join("usb4xfer")));
-        assert!(names.contains(&"usb4xfer-windows-amd64.exe"), "{names:?}");
-        assert!(names.contains(&"usb4xfer-linux-arm64"), "{names:?}");
+        assert_eq!(apps[0], (own.clone(), bin.join("cablecopy")));
+        assert!(names.contains(&"cablecopy-windows-amd64.exe"), "{names:?}");
+        assert!(names.contains(&"cablecopy-linux-arm64"), "{names:?}");
         assert!(
             names.iter().all(|n| APP_NAMES.contains(n)),
             "unexpected names: {names:?}"
@@ -2236,9 +2239,9 @@ mod tests {
         uniq.dedup();
         assert_eq!(uniq.len(), names.len(), "{names:?}");
         assert_eq!(
-            app_run("usb4xfer-windows-amd64.exe"),
-            r"cd ~\Downloads; .\usb4xfer-windows-amd64.exe"
+            app_run("cablecopy-windows-amd64.exe"),
+            r"cd ~\Downloads; .\cablecopy-windows-amd64.exe"
         );
-        assert!(app_run("usb4xfer-darwin-arm64").ends_with("&& ./usb4xfer-darwin-arm64"));
+        assert!(app_run("cablecopy-darwin-arm64").ends_with("&& ./cablecopy-darwin-arm64"));
     }
 }

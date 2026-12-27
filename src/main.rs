@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! usb4xfer command-line interface.
+//! cablecopy command-line interface.
 
 mod app;
 mod doctor;
@@ -7,6 +7,16 @@ mod setup;
 mod webcli;
 
 use anyhow::{bail, Context, Result};
+use cablecopy::auth::{self, Auth};
+use cablecopy::client::Security;
+use cablecopy::client::{self, SendOptions, DEFAULT_STREAMS};
+use cablecopy::connect::{self as tconnect, Target};
+use cablecopy::discovery::{self, Beacon, Peer};
+use cablecopy::netif::{self, Iface, Kind};
+use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION, LONG_VERSION};
+use cablecopy::util::{gbps, hostname, human_bytes, parse_size, random_bytes};
+use cablecopy::web::WEB_PORT;
+use cablecopy::{proto, DEFAULT_PORT};
 use clap::{Parser, Subcommand};
 use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
@@ -15,21 +25,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use usb4xfer::auth::{self, Auth};
-use usb4xfer::client::Security;
-use usb4xfer::client::{self, SendOptions, DEFAULT_STREAMS};
-use usb4xfer::connect::{self as tconnect, Target};
-use usb4xfer::discovery::{self, Beacon, Peer};
-use usb4xfer::netif::{self, Iface, Kind};
-use usb4xfer::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION, LONG_VERSION};
-use usb4xfer::util::{gbps, hostname, human_bytes, parse_size, random_bytes};
-use usb4xfer::web::WEB_PORT;
-use usb4xfer::{proto, DEFAULT_PORT};
 
 #[derive(Parser)]
-#[command(name = "usb4xfer", version = LONG_VERSION, about = "Fast file transfer over a USB4 / Thunderbolt cable")]
+#[command(name = "cablecopy", version = LONG_VERSION, about = "Fast file transfer over a USB4 / Thunderbolt cable")]
 struct Cli {
-    /// Without a command, the app opens (as `usb4xfer app`).
+    /// Without a command, the app opens (as `cablecopy app`).
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -43,7 +43,7 @@ enum Cmd {
         /// Port for the page on 127.0.0.1 [default: a free one]
         #[arg(long, default_value_t = 0)]
         port: u16,
-        /// Where received files go [default: ~/Downloads/usb4xfer]
+        /// Where received files go [default: ~/Downloads/cablecopy]
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Print the address instead of opening the browser
@@ -63,7 +63,7 @@ enum Cmd {
     /// Receive files
     #[command(alias = "receive")]
     Serve {
-        /// Destination directory [default: ~/Downloads/usb4xfer]
+        /// Destination directory [default: ~/Downloads/cablecopy]
         #[arg(long)]
         dir: Option<PathBuf>,
         #[arg(long, default_value_t = DEFAULT_PORT)]
@@ -88,7 +88,7 @@ enum Cmd {
         /// Also accept senders that are not paired (no authentication)
         #[arg(long)]
         open: bool,
-        /// Show a pairing code and accept one pairing (`usb4xfer pair --to ...`
+        /// Show a pairing code and accept one pairing (`cablecopy pair --to ...`
         /// on the other machine) while serving
         #[arg(long)]
         pair: bool,
@@ -125,7 +125,7 @@ enum Cmd {
         paths: Vec<PathBuf>,
         #[arg(long, default_value_t = WEB_PORT)]
         port: u16,
-        /// Where browser uploads go [default: ~/Downloads/usb4xfer]
+        /// Where browser uploads go [default: ~/Downloads/cablecopy]
         #[arg(long)]
         upload_dir: Option<PathBuf>,
         /// Do not accept uploads from the browser
@@ -201,7 +201,7 @@ enum Cmd {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
-    /// Allow usb4xfer through the firewall and prepare the Thunderbolt network (one admin prompt)
+    /// Allow cablecopy through the firewall and prepare the Thunderbolt network (one admin prompt)
     Setup {
         /// Remove what setup added
         #[arg(long)]
@@ -232,7 +232,7 @@ pub(crate) fn discovery_port(_tcp_port: u16) -> u16 {
     discovery::PORT
 }
 
-/// TCP port of `usb4xfer web`.
+/// TCP port of `cablecopy web`.
 pub(crate) fn web_port() -> u16 {
     WEB_PORT
 }
@@ -329,7 +329,7 @@ fn main() {
             encrypt,
         } => cmd_bench(&to, &size, streams, &chunk, reverse, encrypt),
         Cmd::Version => {
-            println!("usb4xfer {LONG_VERSION}");
+            println!("cablecopy {LONG_VERSION}");
             Ok(())
         }
         Cmd::Doctor { to, port } => doctor::run(to, port),
@@ -413,8 +413,8 @@ pub(crate) fn beacon_ifaces(fallback_all: bool) -> Vec<Iface> {
 fn default_dir() -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     match home {
-        Some(h) => PathBuf::from(h).join("Downloads").join("usb4xfer"),
-        None => PathBuf::from("usb4xfer-received"),
+        Some(h) => PathBuf::from(h).join("Downloads").join("cablecopy"),
+        None => PathBuf::from("cablecopy-received"),
     }
 }
 
@@ -483,7 +483,7 @@ fn start_receiver(r: &Receiver) -> Result<Arc<Server>> {
     )?;
     logln(format!(
         "saving to {}",
-        usb4xfer::util::show_path(srv.dir())
+        cablecopy::util::show_path(srv.dir())
     ));
     if !r.no_beacon {
         let id: [u8; 8] = random_bytes();
@@ -541,7 +541,7 @@ fn cmd_serve(r: Receiver) -> Result<()> {
         // Open until one pairing succeeds or 3 wrong codes.
         let rx = srv.start_pairing(&code, Duration::from_secs(365 * 24 * 3600));
         logln(format!(
-            "pairing code: {} {}  (on the other machine: usb4xfer pair --to auto, then type it)",
+            "pairing code: {} {}  (on the other machine: cablecopy pair --to auto, then type it)",
             &code[..3],
             &code[3..]
         ));
@@ -551,7 +551,7 @@ fn cmd_serve(r: Receiver) -> Result<()> {
             Err(_) => {}
         });
     }
-    // Pairings made meanwhile (here, or by `usb4xfer pair` in another
+    // Pairings made meanwhile (here, or by `cablecopy pair` in another
     // window) take effect at once: the receiver re-reads peers.json when
     // it changes. Say so in the log.
     loop {
@@ -631,8 +631,8 @@ fn cmd_pair(
             if let Err(e) = TcpListener::bind(addr) {
                 if e.kind() == std::io::ErrorKind::AddrInUse {
                     bail!(
-                        "port {port} is in use: is `usb4xfer serve` running? Stop it and run `usb4xfer pair` again, \
-                         or restart it as `usb4xfer serve --pair` (it shows the code in its log)"
+                        "port {port} is in use: is `cablecopy serve` running? Stop it and run `cablecopy pair` again, \
+                         or restart it as `cablecopy serve --pair` (it shows the code in its log)"
                     );
                 }
             }
@@ -654,7 +654,7 @@ fn cmd_pair(
     println!();
     println!("  pairing code:  {} {}", &code[..3], &code[3..]);
     println!();
-    println!("  On the other machine run:  usb4xfer pair --to auto   and type this code.");
+    println!("  On the other machine run:  cablecopy pair --to auto   and type this code.");
     println!(
         "  This machine: {} (key {}). Waiting up to 10 minutes...",
         hostname(),
@@ -778,7 +778,7 @@ fn mtu_label(m: u32) -> String {
 fn cmd_peers(wait: Duration) -> Result<()> {
     let peers = find_peers(wait)?;
     if peers.is_empty() {
-        println!("no usb4xfer receivers found (is `usb4xfer serve` running on the other machine? try `usb4xfer doctor`)");
+        println!("no cablecopy receivers found (is `cablecopy serve` running on the other machine? try `cablecopy doctor`)");
         return Ok(());
     }
     let (me, local) = (hostname(), discovery::local_ips());
@@ -814,10 +814,10 @@ pub(crate) fn auto_peer(wait: Duration) -> Result<Peer> {
     match discovery::pick_other(peers, &hostname(), &discovery::local_ips()) {
         discovery::Pick::One(p) => Ok(p),
         discovery::Pick::None => {
-            bail!("no receiver found; run `usb4xfer serve` on the other machine or pass --to HOST")
+            bail!("no receiver found; run `cablecopy serve` on the other machine or pass --to HOST")
         }
         discovery::Pick::OnlySelf(_) => bail!(
-            "only this machine's own receiver answered; run `usb4xfer serve` on the other machine \
+            "only this machine's own receiver answered; run `cablecopy serve` on the other machine \
              (or pass --to 127.0.0.1 to test locally)"
         ),
         discovery::Pick::Many(others) => {
@@ -1105,11 +1105,11 @@ fn security_line(st: &client::Stats) -> String {
             }
         ),
         None if st.peer.auth.is_some() => format!(
-            "security: not authenticated ({} accepts unpaired senders); run `usb4xfer pair` to pair",
+            "security: not authenticated ({} accepts unpaired senders); run `cablecopy pair` to pair",
             st.peer.hostname
         ),
         None => format!(
-            "security: none ({} runs a usb4xfer from before pairing)",
+            "security: none ({} runs a cablecopy from before pairing)",
             st.peer.hostname
         ),
     }

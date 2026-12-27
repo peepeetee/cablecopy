@@ -168,20 +168,23 @@ pub fn keepalive(s: &TcpStream) {
 /// Default SO_SNDBUF / SO_RCVBUF for data connections.
 pub const DEFAULT_SOCKBUF: usize = 4 << 20;
 
-/// Environment variable `USB4XFER_<name>`, else the former `TBXFER_<name>`.
+/// Environment variable `CABLECOPY_<name>`, else the former
+/// `USB4XFER_<name>` or `TBXFER_<name>`.
 pub fn env_var(name: &str) -> Option<String> {
-    std::env::var(format!("USB4XFER_{name}"))
+    std::env::var(format!("CABLECOPY_{name}"))
+        .or_else(|_| std::env::var(format!("USB4XFER_{name}")))
         .or_else(|_| std::env::var(format!("TBXFER_{name}")))
         .ok()
 }
 
 /// [`env_var`] as an OS string.
 pub fn env_var_os(name: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(format!("USB4XFER_{name}"))
+    std::env::var_os(format!("CABLECOPY_{name}"))
+        .or_else(|| std::env::var_os(format!("USB4XFER_{name}")))
         .or_else(|| std::env::var_os(format!("TBXFER_{name}")))
 }
 
-/// Socket buffer size: `USB4XFER_SOCKBUF` (or the former `TBXFER_SOCKBUF`;
+/// Socket buffer size: `CABLECOPY_SOCKBUF` (or the former `USB4XFER_SOCKBUF`, `TBXFER_SOCKBUF`;
 /// e.g. "8MiB", or 0 for the OS autotuning) if set, else [`DEFAULT_SOCKBUF`].
 pub fn sockbuf_size() -> usize {
     env_var("SOCKBUF")

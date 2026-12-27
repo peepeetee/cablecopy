@@ -271,7 +271,7 @@ pub fn bench_reverse(opts: &SendOptions, size: u64) -> Result<Stats> {
         .with_context(|| format!("connect {}", opts.addr))?;
     if !ack.supports(FEATURE_REVERSE) {
         bail!(
-            "{} runs usb4xfer {}, which cannot send bench data back; update it to use --reverse",
+            "{} runs cablecopy {}, which cannot send bench data back; update it to use --reverse",
             ack.hostname,
             ack.app
         );
@@ -455,7 +455,7 @@ fn authenticate(mut c: TcpStream, h: &Hello, ack: &HelloAck, sec: &Security) -> 
     let Some(offer) = &ack.auth else {
         if sec.encrypt {
             bail!(
-                "{} runs usb4xfer {}, which cannot encrypt; update it (and pair) to use --encrypt",
+                "{} runs cablecopy {}, which cannot encrypt; update it (and pair) to use --encrypt",
                 ack.hostname,
                 ack.app
             );
@@ -477,7 +477,7 @@ fn authenticate(mut c: TcpStream, h: &Hello, ack: &HelloAck, sec: &Security) -> 
             Ok(Conn::plain(c))
         }
         None => bail!(
-            "not paired with {}: run `usb4xfer pair` on {} and `usb4xfer pair --to ...` here{}",
+            "not paired with {}: run `cablecopy pair` on {} and `cablecopy pair --to ...` here{}",
             ack.hostname,
             ack.hostname,
             if offer.open {
@@ -494,7 +494,7 @@ pub fn pair(targets: &[Target], auth: &Auth, code: &str) -> Result<(PeerRec, Hel
     let (mut c, ack, _) = dial_any(targets, ROLE_PAIR, [0; 16], &Security::default())?;
     if !ack.supports(FEATURE_PAIR) {
         bail!(
-            "{} runs usb4xfer {}, which cannot pair; update it",
+            "{} runs cablecopy {}, which cannot pair; update it",
             ack.hostname,
             ack.app
         );
@@ -618,7 +618,7 @@ fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
     };
     if !m.on_exist.is_empty() && !st.peer.supports(FEATURE_ON_EXIST) {
         bail!(
-            "{} runs usb4xfer {}, which does not take --on-exist from the sender; update it, or start it with `serve --on-exist {}`",
+            "{} runs cablecopy {}, which does not take --on-exist from the sender; update it, or start it with `serve --on-exist {}`",
             st.peer.hostname,
             st.peer.app,
             m.on_exist

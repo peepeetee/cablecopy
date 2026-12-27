@@ -11,7 +11,7 @@ data conns ×N: Hello(v1, session) → Chunk(file, offset, xxh3, payload)* → E
   of data go in one `writev`, the rest in 1 MiB writes; reads are 1 MiB at
   most too. One 8 MiB write per chunk was slower: the PC sending to the Mac
   reached 22.1–24.9 Gb/s with 8 MiB writes and 25.0–25.3 Gb/s with
-  512 KiB–2 MiB (`USB4XFER_IO_MAX` overrides the size, for measuring).
+  512 KiB–2 MiB (`CABLECOPY_IO_MAX` overrides the size, for measuring).
 - Files ≥ 8 MiB are split into 8 MiB chunks spread over N (default 2) TCP
   connections; smaller files are batched into ~8 MiB work items. On the
   USB4 Mac ↔ Windows link, 1–16 streams all gave the same rate.
@@ -22,7 +22,7 @@ data conns ×N: Hello(v1, session) → Chunk(file, offset, xxh3, payload)* → E
   2,000-file PC → Mac send to 0.34 Gb/s while the link carried 21 Gb/s of
   128 KiB frames from memory.
 - The receiver checks free space and creates sized (sparse) temp files
-  `.usb4xfer-partial/<id>.part` for multi-chunk files on 8 threads (empty
+  `.cablecopy-partial/<id>.part` for multi-chunk files on 8 threads (empty
   files get theirs next to the destination); files of one chunk are created
   next to their destination when their data arrives (one open instead of
   two). Each data connection has one socket-reading thread and 4 writer
@@ -64,6 +64,6 @@ adapter** (`USB4\USB4NET`, shown as "USB4 P2P Network Adapter" or Intel
 point-to-point Ethernet-like link with self-assigned `169.254.x.x` (and
 `fe80::` IPv6) addresses.
 
-usb4xfer is a transfer tool tuned for that link: it finds the Thunderbolt
+cablecopy is a transfer tool tuned for that link: it finds the Thunderbolt
 interface, binds only to it, discovers the peer automatically, and pushes files
 over parallel TCP streams, verifying every chunk.

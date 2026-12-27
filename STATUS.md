@@ -1,9 +1,9 @@
 # Status
 
-usb4xfer is a working proof of concept (v0.2.1-poc). Everything below was
+cablecopy is a working proof of concept (v0.2.1-poc). Everything below was
 measured on one real cable: ASUS GU605CM (Windows 11) ↔ MacBookPro18,2
 (M1 Max), USB4 / Thunderbolt networking, Mac bridge MTU 9000, on
-2026-12-16. Numbers are from the usb4xfer summary line (sender wall time,
+2026-12-16. Numbers are from the cablecopy summary line (sender wall time,
 setup included) unless noted.
 
 ## Summary
@@ -12,7 +12,7 @@ setup included) unless noted.
 |---|---|---|
 | PC → Mac | `bench` plain / `--encrypt` | 24.2–25.1 / 26.5 Gb/s |
 | PC → Mac | `send` 8 GiB plain / `--encrypt` | 21.8–22.5 / 23.4–24.1 Gb/s |
-| PC → Mac | `usb4xfer app` on Windows, 8 GiB by path / dropped (staged) | 18.6 / 21.8 Gb/s |
+| PC → Mac | `cablecopy app` on Windows, 8 GiB by path / dropped (staged) | 18.6 / 21.8 Gb/s |
 | PC → Mac | 2,000 small files (245 MiB) | data 0.16–0.20 s, finished in 0.08–0.09 s |
 | PC → Mac | resume after a cut, 8 GiB | 2.73 GiB reused, 5.27 GiB sent, sha256 match |
 | Mac → PC | `bench --reverse`, plain and encrypted | 10.18 Gb/s (Windows receive cap) |
@@ -26,9 +26,9 @@ Windows and macOS.
 
 ## v0.2.0 release check (2026-12-27)
 
-The published v0.2.0 downloads (`usb4xfer-windows-amd64.exe`,
-`usb4xfer-darwin-arm64`) on the same pair, the Mac freshly reinstalled
-(macOS 27.3.1), after `usb4xfer setup` on the Mac (MTU 1500 → 9000). Every
+The published v0.2.0 downloads (then named `usb4xfer-windows-amd64.exe`
+and `usb4xfer-darwin-arm64`) on the same pair, the Mac freshly reinstalled
+(macOS 27.3.1), after `setup` on the Mac (MTU 1500 → 9000). Every
 transfer was checked by SHA-256 on the receiving side.
 
 | Direction | Test | Result |
@@ -63,13 +63,13 @@ PC without the firewall rules; the Intel Mac and Linux builds.
 
 ## What works
 
-- **`usb4xfer app`**: the GUI, a page in the default browser served on
+- **`cablecopy app`**: the GUI, a page in the default browser served on
   127.0.0.1 (random port and token). Peers from discovery (OS, addresses,
   MTU, key, paired or not), pairing (show or enter a code), send with
   native file dialogs (osascript / WinForms / zenity or kdialog) or drag and
   drop into a staging folder, progress, speed, encrypt, on-exist; receive
   in-process with recent transfers; the doctor checks; Share via browser
-  (web mode, URL and key). `usb4xfer` with no command opens it. Tried on the
+  (web mode, URL and key). `cablecopy` with no command opens it. Tried on the
   Mac against the PC over the cable (small2000 1.41 s, 8 GiB encrypted
   9.3 Gb/s, skip with nothing to send) and on the PC against the Mac (8 GiB
   18.6 Gb/s by path, 21.8 Gb/s staged).
@@ -95,8 +95,8 @@ PC without the firewall rules; the Intel Mac and Linux builds.
 - `--on-exist rename|skip|overwrite` on the receiver (collision rename and
   skip checked on the cable), and `send --on-exist` to ask for one
   (receivers take rename/skip; overwrite only if set up for it).
-- `web`: browser mode for a computer without usb4xfer (downloads with ranges,
-  folders as streamed ZIP64, uploads, the usb4xfer binaries to install).
+- `web`: browser mode for a computer without cablecopy (downloads with ranges,
+  folders as streamed ZIP64, uploads, the cablecopy binaries to install).
 - `setup`: Windows firewall rules (link-local peers only) and metric fix,
   one UAC prompt; Mac firewall/bridge/MTU, one password dialog; Linux
   module/link/MTU through pkexec or sudo, plus printed ufw/firewalld rules.
@@ -153,23 +153,23 @@ them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
 - **Windows receive is capped at about 10 Gb/s.** The Windows USB4 P2P network
   driver has no RSS, so all receive processing lands on one core. This is the
   ceiling for every Mac → PC transfer (bench --reverse shows it without disks).
-- **The Mac MTU must be 9000 for PC → Mac speed.** `usb4xfer setup` sets it.
+- **The Mac MTU must be 9000 for PC → Mac speed.** `cablecopy setup` sets it.
 - Small files into Windows are bound by file creation/close cost (NTFS,
   Defender), not by the link.
 - Encryption is off by default (`--encrypt`); authentication is on.
-- Resume keeps partial files of > 8 MiB for 24 h in `.usb4xfer-partial` inside
+- Resume keeps partial files of > 8 MiB for 24 h in `.cablecopy-partial` inside
   the receiving folder; smaller files are sent again in full.
 - A receiver that is killed (not a cut connection) can leave
-  `name.usb4xfer-part-*` temp files of small files in the destination folders.
+  `name.cablecopy-part-*` temp files of small files in the destination folders.
 - The app's receive switch uses port 46702 like `serve`: only one of them can
   receive at a time.
 - The app closes an open file dialog when the page's connection closes
   (tab closed or reloaded); a page that stays open but is forgotten keeps
   the dialog until the 5-minute timeout.
 - Browser share URLs are IPv4 (and the mDNS name); a PC with Tailscale needs
-  `usb4xfer setup` before its browser can reach them.
+  `cablecopy setup` before its browser can reach them.
 - Binaries are unsigned: Gatekeeper (`xattr -c`) and SmartScreen warnings.
-- macOS can keep its 169.254.0.0/16 route on Wi-Fi. usb4xfer pins its own
+- macOS can keep its 169.254.0.0/16 route on Wi-Fi. cablecopy pins its own
   sockets, but a browser on the Mac opening a PC's share page by IPv4
   address may not connect (`doctor` warns; the `.local` name uses IPv6).
 - Senders whose duplicate session the receiver cancels only print "Broken
@@ -189,24 +189,26 @@ them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
    nothing to do on our side except keep the cap documented.
 5. The last ~1.3 Gb/s between plain and encrypted PC → Mac sends.
 
-## Compatibility with tbxfer
+## Compatibility with usb4xfer and tbxfer
 
-usb4xfer was named tbxfer before v0.2.0. The binary, crate, CI artifacts,
-config folder, firewall rules, staging folder (`.usb4xfer-partial`) and
-environment variables (`USB4XFER_SOCKBUF`, `USB4XFER_IO_MAX`,
-`USB4XFER_CONFIG_DIR`) use the new name. Kept for compatibility:
+cablecopy was named tbxfer before v0.2.0 and usb4xfer in v0.2.0 and v0.2.1.
+The binary, crate, CI artifacts, config folder, firewall rules, staging
+folder (`.cablecopy-partial`) and environment variables (`CABLECOPY_SOCKBUF`,
+`CABLECOPY_IO_MAX`, `CABLECOPY_CONFIG_DIR`) use the new name. Kept for
+compatibility:
 
-- Config: the first run copies `tbxfer`'s config folder (identity.pk8,
-  peers.json) to the `usb4xfer` one, so existing pairings keep working. The
-  old folder is left in place.
-- `TBXFER_*` environment variables are read when the `USB4XFER_*` one is
-  not set.
-- A receiver moves partial files from `.tbxfer-partial` into
-  `.usb4xfer-partial` when it starts, so they resume.
-- `doctor` counts Windows firewall rules named `tbxfer*` as ours; `setup`
-  replaces them with `usb4xfer*` rules, and `setup --undo` removes both.
+- Config: the first run copies the config folder of a former name
+  (`usb4xfer`, else `tbxfer`: identity.pk8, peers.json) to the `cablecopy`
+  one, so existing pairings keep working. The old folder is left in place.
+- `USB4XFER_*` and `TBXFER_*` environment variables are read when the
+  `CABLECOPY_*` one is not set.
+- A receiver moves partial files from `.usb4xfer-partial` and
+  `.tbxfer-partial` into `.cablecopy-partial` when it starts, so they resume.
+- `doctor` counts Windows firewall rules named `usb4xfer*` or `tbxfer*` as
+  ours; `setup` replaces them with `cablecopy*` rules, and `setup --undo`
+  removes all of them.
 - Wire protocol unchanged (version 1): the Hello magic `TBXF`, the
   authentication and pairing labels and the beacon program id `"tbxfer"`
-  keep the former name, because tbxfer builds only listen to that id and
-  both sides must agree on the labels. Beacons with `"usb4xfer"` are accepted
-  too, for a later switch.
+  keep the first name, because older builds only listen to that id and both
+  sides must agree on the labels. cablecopy, usb4xfer and tbxfer machines
+  transfer to and pair with each other.

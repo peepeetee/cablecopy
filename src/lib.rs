@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! usb4xfer: fast file transfer over a Thunderbolt/USB4 host-to-host IP link
+//! cablecopy: fast file transfer over a Thunderbolt/USB4 host-to-host IP link
 //! (Thunderbolt Bridge on macOS, the USB4 P2P network adapter on Windows 11,
 //! thunderbolt-net on Linux).
 //!
-//! Copyright (C) 2026 The usb4xfer authors
+//! Copyright (C) 2026 The cablecopy authors
 //!
 //! This program is free software: you can redistribute it and/or modify it
 //! under the terms of the GNU General Public License as published by the Free

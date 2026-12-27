@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! serve + send over loopback.
 
+use cablecopy::client::{self, dial, SendOptions};
+use cablecopy::plan::{file_digest, DEFAULT_CHUNK_SIZE};
+use cablecopy::proto::*;
+use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig};
+use cablecopy::util::{gbps, human_bytes, random_bytes};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -9,11 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 use tempfile::TempDir;
-use usb4xfer::client::{self, dial, SendOptions};
-use usb4xfer::plan::{file_digest, DEFAULT_CHUNK_SIZE};
-use usb4xfer::proto::*;
-use usb4xfer::server::{OnExist, SenderOnExist, Server, ServerConfig};
-use usb4xfer::util::{gbps, human_bytes, random_bytes};
 use xxhash_rust::xxh3::{xxh3_64, Xxh3};
 
 fn start_server() -> (Arc<Server>, String, TempDir) {
@@ -69,7 +69,7 @@ fn write_sparse_random(path: &Path, n: u64) {
         n / 2 + 12345,
         n - (1 << 20),
     ] {
-        usb4xfer::util::write_all_at(&f, &random_vec(1 << 20), off).unwrap();
+        cablecopy::util::write_all_at(&f, &random_vec(1 << 20), off).unwrap();
     }
 }
 
@@ -116,7 +116,7 @@ fn tree_hashes(root: &Path) -> BTreeMap<String, String> {
 fn no_temp_files(root: &Path) {
     for (k, _) in tree_hashes(root) {
         assert!(
-            !k.contains(".usb4xfer-part-") && !k.ends_with(".part") && !k.ends_with(".json"),
+            !k.contains(".cablecopy-part-") && !k.ends_with(".part") && !k.ends_with(".json"),
             "leftover temp file {k}"
         );
     }
@@ -128,7 +128,7 @@ fn top_names(dir: &Path) -> Vec<String> {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != ".usb4xfer-partial")
+        .filter(|n| n != ".cablecopy-partial")
         .collect();
     v.sort();
     v
@@ -165,7 +165,7 @@ fn resend_renames_top_level_folder() {
     no_temp_files(srv.dir());
 }
 
-/// A finished receive leaves no empty `.usb4xfer-partial` folder behind.
+/// A finished receive leaves no empty `.cablecopy-partial` folder behind.
 #[test]
 fn no_empty_staging_folder_left() {
     let src = TempDir::new().unwrap();
@@ -174,7 +174,7 @@ fn no_empty_staging_folder_left() {
     write_sparse_random(&tree.join("big.bin"), 20 << 20); // staged (> 8 MiB)
     let (srv, addr, _keep) = start_server();
     client::send(&SendOptions::new(&addr), std::slice::from_ref(&tree)).unwrap();
-    let stage = srv.dir().join(".usb4xfer-partial");
+    let stage = srv.dir().join(".cablecopy-partial");
     // The session's cleanup runs right after the result goes out.
     for _ in 0..100 {
         if !stage.exists() {
@@ -446,7 +446,7 @@ fn reverse_against_old_receiver_is_a_clear_error() {
 }
 
 /// Open a control connection and send a manifest.
-fn raw_session(addr: &str, m: &Manifest) -> (usb4xfer::auth::Conn, SessionId, Accept) {
+fn raw_session(addr: &str, m: &Manifest) -> (cablecopy::auth::Conn, SessionId, Accept) {
     let id: SessionId = random_bytes();
     let (mut c, _) = dial(addr, ROLE_CONTROL, id).unwrap();
     write_json(&mut c, FRAME_MANIFEST, m).unwrap();
@@ -488,7 +488,7 @@ fn receiver_refuses_traversal() {
     );
 }
 
-fn finish(c: &mut usb4xfer::auth::Conn, digests: Vec<u64>) -> ResultMsg {
+fn finish(c: &mut cablecopy::auth::Conn, digests: Vec<u64>) -> ResultMsg {
     write_json(
         c,
         FRAME_DONE,
@@ -743,7 +743,7 @@ fn resume_after_cut() {
     let recorded = sc["chunks"].as_array().unwrap().len() as u64;
     let part = side.with_extension("part");
     let f = File::options().write(true).open(&part).unwrap();
-    usb4xfer::util::write_all_at(&f, b"XXXX", chunk * (1 << 20) + 5).unwrap();
+    cablecopy::util::write_all_at(&f, b"XXXX", chunk * (1 << 20) + 5).unwrap();
     drop(f);
 
     let mut o = SendOptions::new(&addr);
@@ -766,8 +766,8 @@ fn resume_after_cut() {
     no_temp_files(srv.dir());
 }
 
-/// Partial files left in `.tbxfer-partial` by a receiver of the former name
-/// resume: a new receiver moves them into `.usb4xfer-partial`.
+/// Partial files left in `.usb4xfer-partial` by a receiver of a former name
+/// resume: a new receiver moves them into `.cablecopy-partial`.
 #[test]
 fn resumes_partials_of_the_former_name() {
     let src = TempDir::new().unwrap();
@@ -780,7 +780,7 @@ fn resumes_partials_of_the_former_name() {
     wait_for_sidecars(&srv);
     std::thread::sleep(Duration::from_millis(500));
     let dir = srv.dir().to_path_buf();
-    fs::rename(srv.stage_dir(), dir.join(".tbxfer-partial")).unwrap();
+    fs::rename(srv.stage_dir(), dir.join(".usb4xfer-partial")).unwrap();
 
     let srv = Server::new(ServerConfig {
         dir: dir.clone(),
@@ -791,7 +791,7 @@ fn resumes_partials_of_the_former_name() {
         sender_on_exist: SenderOnExist::Safe,
     })
     .unwrap();
-    assert!(!dir.join(".tbxfer-partial").exists());
+    assert!(!dir.join(".usb4xfer-partial").exists());
     assert!(sidecar_with_chunks(&srv).is_some());
     let ln = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = ln.local_addr().unwrap().to_string();

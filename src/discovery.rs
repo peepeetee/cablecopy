@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! UDP beacons: a receiver announces itself once a second on each
 //! Thunderbolt interface (IPv4 and IPv6 link-scoped multicast, hop limit 1);
-//! `usb4xfer peers` listens and reports.
+//! `cablecopy peers` listens and reports.
 
 use crate::connect::{self, Target};
 use crate::netif::{self, Iface};
@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 pub const PORT: u16 = 46703;
 pub const GROUP4: Ipv4Addr = Ipv4Addr::new(239, 255, 74, 78);
 pub const GROUP6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0x7478, 1);
-/// Program id sent in beacons. The app was called tbxfer before; releases
+/// Program id sent in beacons. The app was called tbxfer, then usb4xfer; releases
 /// up to that name only listen to "tbxfer", so beacons keep it on the wire
 /// and both old and new builds find each other.
 pub const BEACON_APP: &str = "tbxfer";
 /// Program ids a beacon may carry: the wire id and the app's current name.
-pub const BEACON_APPS: [&str; 2] = [BEACON_APP, "usb4xfer"];
+pub const BEACON_APPS: [&str; 3] = [BEACON_APP, "usb4xfer", "cablecopy"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Beacon {
@@ -128,7 +128,7 @@ pub fn mtu_mismatch(local: u32, peer: u32) -> Option<String> {
     };
     Some(format!(
         "MTU mismatch: this machine {local}, peer {peer}. TCP uses the smaller value, so {who} \
-         limits throughput (raise it to {GOOD_MTU}: `usb4xfer setup` on macOS)"
+         limits throughput (raise it to {GOOD_MTU}: `cablecopy setup` on macOS)"
     ))
 }
 
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Beacon>(old).unwrap().mtu, 0);
         // Builds named tbxfer only accept "tbxfer": keep sending it.
         assert_eq!(BEACON_APP, "tbxfer");
-        assert!(BEACON_APPS.contains(&"usb4xfer"));
+        assert!(BEACON_APPS.contains(&"cablecopy") && BEACON_APPS.contains(&"usb4xfer"));
     }
 
     fn peer(host: &str, id: &str, ip: &str) -> Peer {

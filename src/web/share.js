@@ -4,7 +4,7 @@ var B = JSON.parse(document.getElementById('boot').textContent);
 var $ = function (id) { return document.getElementById(id); };
 var ls = B.ls, sel = new Set(), filter = '', seen = null;
 var sort = { key: 'name', desc: false };
-try { var ss = JSON.parse(localStorage.getItem('usb4xfer.sort')); if (ss && ss.key) sort = ss; } catch (e) {}
+try { var ss = JSON.parse(localStorage.getItem('cablecopy.sort')); if (ss && ss.key) sort = ss; } catch (e) {}
 
 /* ---------- helpers ---------- */
 function el(tag, attrs, kids) {
@@ -157,7 +157,7 @@ function crumbs() {
     nav.appendChild(a);
   });
   var t = ls.path.length ? ls.path[ls.path.length - 1] : 'shared files';
-  document.title = t + ' · usb4xfer on ' + B.host;
+  document.title = t + ' · cablecopy on ' + B.host;
 }
 
 /* ---------- file list ---------- */
@@ -316,7 +316,7 @@ document.querySelectorAll('th[data-sort] button').forEach(function (b) {
   b.addEventListener('click', function () {
     var k = b.parentNode.getAttribute('data-sort');
     if (sort.key === k) sort.desc = !sort.desc; else { sort.key = k; sort.desc = k !== 'name'; }
-    try { localStorage.setItem('usb4xfer.sort', JSON.stringify(sort)); } catch (e) {}
+    try { localStorage.setItem('cablecopy.sort', JSON.stringify(sort)); } catch (e) {}
     render();
   });
 });
@@ -324,7 +324,7 @@ var ssel = $('sortsel');
 ssel.addEventListener('change', function () {
   var v = ssel.value.split('-');
   sort = { key: v[0], desc: v[1] === 'd' };
-  try { localStorage.setItem('usb4xfer.sort', JSON.stringify(sort)); } catch (e) {}
+  try { localStorage.setItem('cablecopy.sort', JSON.stringify(sort)); } catch (e) {}
   render();
 });
 var q = $('q');
@@ -720,7 +720,7 @@ if (B.apps && B.apps.length) {
     var osName = os === 'windows' ? 'Windows' : os === 'darwin' ? 'macOS' : 'Linux';
     $('getnote').hidden = false;
     $('getnote').textContent = 'None of these runs on this computer (' + osName + '): the other computer only has its own build. Get the ' +
-      osName + ' build from github.com/peepeetee/usb4xfer/releases.';
+      osName + ' build from github.com/peepeetee/cablecopy/releases.';
   }
   $('runcmd').addEventListener('scroll', function () { fade(this); }, { passive: true });
   window.addEventListener('resize', function () { fade($('runcmd')); });

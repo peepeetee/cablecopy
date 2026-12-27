@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pairing, authentication and encryption over loopback.
 
+use cablecopy::auth::Auth;
+use cablecopy::client::{self, Security, SendOptions};
+use cablecopy::connect;
+use cablecopy::proto::*;
+use cablecopy::server::{Server, ServerConfig};
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-use usb4xfer::auth::Auth;
-use usb4xfer::client::{self, Security, SendOptions};
-use usb4xfer::connect;
-use usb4xfer::proto::*;
-use usb4xfer::server::{Server, ServerConfig};
 use xxhash_rust::xxh3::xxh3_64;
 
 fn server(auth: Option<Arc<Auth>>, open: bool) -> (Arc<Server>, String, TempDir) {

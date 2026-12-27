@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `usb4xfer doctor`: checks the link, peer reachability and firewall.
+//! `cablecopy doctor`: checks the link, peer reachability and firewall.
 
 use anyhow::Result;
+use cablecopy::connect::{self, Target};
+use cablecopy::discovery;
+use cablecopy::netif::{self, Iface, Kind};
+use cablecopy::proto::{self, HelloAck};
 use std::net::{IpAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use usb4xfer::connect::{self, Target};
-use usb4xfer::discovery;
-use usb4xfer::netif::{self, Iface, Kind};
-use usb4xfer::proto::{self, HelloAck};
 
 #[derive(Default)]
 struct Checker {
@@ -104,7 +104,7 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
         }
         if cfg!(target_os = "macos") && br.mtu < discovery::GOOD_MTU {
             c.hmm(format!(
-                "{} mtu {} is below {}: run `usb4xfer setup` (jumbo frames took PC->Mac from ~5 to ~16 Gb/s)",
+                "{} mtu {} is below {}: run `cablecopy setup` (jumbo frames took PC->Mac from ~5 to ~16 Gb/s)",
                 br.name,
                 br.mtu,
                 discovery::GOOD_MTU
@@ -124,7 +124,7 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
     routes(&mut c, &tb);
 
     println!("Peer");
-    let (me, local) = (usb4xfer::util::hostname(), discovery::local_ips());
+    let (me, local) = (cablecopy::util::hostname(), discovery::local_ips());
     let mut targets: Vec<Target> = Vec::new();
     match to.filter(|t| !crate::is_auto(t)) {
         Some(t) => {
@@ -140,16 +140,16 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
                     let addrs: Vec<String> = p.targets.iter().map(Target::describe).collect();
                     let is_me = p.is_self(&me, &local);
                     if is_me {
-                        // Our own `usb4xfer serve`, heard on our own link: not a peer.
+                        // Our own `cablecopy serve`, heard on our own link: not a peer.
                         c.info(format!(
-                            "own beacon (this machine's usb4xfer serve, v{}) at {}",
+                            "own beacon (this machine's cablecopy serve, v{}) at {}",
                             p.beacon.ver,
                             addrs.join(", ")
                         ));
                         continue;
                     }
                     let mtu = if p.beacon.mtu == 0 {
-                        "mtu not reported (older usb4xfer)".to_string()
+                        "mtu not reported (older cablecopy)".to_string()
                     } else {
                         format!("mtu {}", p.beacon.mtu)
                     };
@@ -172,7 +172,7 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
                         }
                     }
                 }
-                let others: Vec<&usb4xfer::discovery::Peer> =
+                let others: Vec<&cablecopy::discovery::Peer> =
                     peers.iter().filter(|p| !p.is_self(&me, &local)).collect();
                 if let Some(p) = others.first() {
                     targets = p.targets.clone();
@@ -224,7 +224,7 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
                 Ok(ack) => {
                     any_ok = true;
                     c.ok(format!(
-                        "connected to {}: {} ({}, usb4xfer {}) in {:.1?}",
+                        "connected to {}: {} ({}, cablecopy {}) in {:.1?}",
                         t.describe(),
                         ack.hostname,
                         ack.os,
@@ -245,7 +245,7 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
             if connect::connect(&plain, Duration::from_secs(2)).is_err() {
                 c.hmm(format!(
                     "{} is unreachable without pinning to the Thunderbolt interface: another \
-                     interface claims 169.254.0.0/16 (see Routes). usb4xfer pins its connections, \
+                     interface claims 169.254.0.0/16 (see Routes). cablecopy pins its connections, \
                      but other programs (ping, SMB) will go the wrong way",
                     t.addr.ip()
                 ));
@@ -260,7 +260,7 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
     if !any_ok {
         c.bad("could not reach the receiver on any address".into());
         c.info(format!(
-            "on the receiver: is `usb4xfer serve` running, and is TCP {port} allowed through its firewall?"
+            "on the receiver: is `cablecopy serve` running, and is TCP {port} allowed through its firewall?"
         ));
     }
 }
@@ -271,28 +271,28 @@ fn pairing_note(ack: &HelloAck) -> (bool, String) {
         return (
             true,
             format!(
-                "{} runs a usb4xfer from before pairing (no authentication)",
+                "{} runs a cablecopy from before pairing (no authentication)",
                 ack.hostname
             ),
         );
     };
-    let me = usb4xfer::auth::Auth::load(&usb4xfer::auth::config_dir()).ok();
-    let id = usb4xfer::auth::unhex(&offer.id).and_then(|v| <[u8; 32]>::try_from(v).ok());
+    let me = cablecopy::auth::Auth::load(&cablecopy::auth::config_dir()).ok();
+    let id = cablecopy::auth::unhex(&offer.id).and_then(|v| <[u8; 32]>::try_from(v).ok());
     match (me, id) {
         (Some(me), Some(id)) if me.peer(&id).is_some() => (
             true,
             format!(
                 "paired with {} (key {})",
                 ack.hostname,
-                usb4xfer::auth::fingerprint(&id)
+                cablecopy::auth::fingerprint(&id)
             ),
         ),
         (_, id) => (
             offer.open,
             format!(
-                "not paired with {} (key {}){}: run `usb4xfer pair` there and `usb4xfer pair --to ...` here",
+                "not paired with {} (key {}){}: run `cablecopy pair` there and `cablecopy pair --to ...` here",
                 ack.hostname,
-                id.map(|i| usb4xfer::auth::fingerprint(&i)).unwrap_or_default(),
+                id.map(|i| cablecopy::auth::fingerprint(&i)).unwrap_or_default(),
                 if offer.open {
                     "; it accepts unpaired senders (--open)"
                 } else {
@@ -437,7 +437,7 @@ pub fn metric_targets(rs: &[WinRoute], tb: &[Iface]) -> Vec<u32> {
     }
 }
 
-/// `usb4xfer web` on Windows: warn when another interface (Tailscale) would
+/// `cablecopy web` on Windows: warn when another interface (Tailscale) would
 /// take the replies to the browser, and print the fix.
 pub fn web_route_hint() {
     if !cfg!(windows) {
@@ -456,7 +456,7 @@ pub fn web_route_hint() {
         if !rivals.is_empty() {
             println!(
                 "warning: {} claims 169.254.0.0/16 ahead of the USB4 link (metric {best}); replies to the \
-                 browser may go there.\n  fix: run `usb4xfer setup` (or in an admin PowerShell: {})",
+                 browser may go there.\n  fix: run `cablecopy setup` (or in an admin PowerShell: {})",
                 rivals.join(", "),
                 win_metric_fix(&tb)
             );
@@ -630,12 +630,12 @@ fn routes(c: &mut Checker, tb: &[Iface]) {
             Some((best, rivals)) => {
                 c.hmm(format!(
                     "{} claims 169.254.0.0/16 ahead of the USB4 link (metric {best}): unpinned IPv4 to the \
-                     peer goes there. usb4xfer pins its sockets to the USB4 interface, so transfers still \
-                     work, but a browser (usb4xfer web) cannot pin and will not reach the peer",
+                     peer goes there. cablecopy pins its sockets to the USB4 interface, so transfers still \
+                     work, but a browser (cablecopy web) cannot pin and will not reach the peer",
                     rivals.join(", ")
                 ));
                 c.info(format!(
-                    "to fix it for browsers and other programs: run `usb4xfer setup` (it lowers the \
+                    "to fix it for browsers and other programs: run `cablecopy setup` (it lowers the \
                      USB4 interface metric; `setup --undo` restores it). By hand, in an admin PowerShell: {}",
                     win_metric_fix(tb)
                 ));
@@ -652,8 +652,8 @@ fn routes(c: &mut Checker, tb: &[Iface]) {
         } else {
             c.hmm(format!(
                 "169.254.0.0/16 goes to {primary}, not the Thunderbolt bridge: unpinned IPv4 to the \
-                 peer only works while its ARP entry lasts. usb4xfer pins its sockets (IP_BOUND_IF), \
-                 so transfers still work; a browser opening the peer's `usb4xfer web` page may not"
+                 peer only works while its ARP entry lasts. cablecopy pins its sockets (IP_BOUND_IF), \
+                 so transfers still work; a browser opening the peer's `cablecopy web` page may not"
             ));
         }
     }
@@ -727,7 +727,7 @@ pub fn parse_netsh_rules(out: &str) -> Vec<FwRule> {
     let mut rules = Vec::new();
     let mut cur: Option<FwRule> = None;
     for line in out.lines() {
-        // split_once keeps the drive colon of "Program: C:\x\usb4xfer.exe".
+        // split_once keeps the drive colon of "Program: C:\x\cablecopy.exe".
         let Some((k, v)) = line.split_once(':') else {
             continue;
         };
@@ -819,7 +819,7 @@ fn firewall(c: &mut Checker, port: u16) {
         }
         c.info(state.clone());
         if state.to_lowercase().contains("enabled") {
-            c.hmm("application firewall is on: run `usb4xfer setup` (one password dialog) or allow usb4xfer when macOS asks".into());
+            c.hmm("application firewall is on: run `cablecopy setup` (one password dialog) or allow cablecopy when macOS asks".into());
         }
         let stealth = run_cmd(fw, &["--getstealthmode"]);
         if !stealth.is_empty() {
@@ -850,7 +850,7 @@ fn firewall(c: &mut Checker, port: u16) {
         for (proto_name, p) in [
             ("TCP", port),
             ("UDP", discovery::PORT),
-            ("TCP", usb4xfer::web::WEB_PORT),
+            ("TCP", cablecopy::web::WEB_PORT),
         ] {
             let pick = |allow: bool| -> Vec<String> {
                 rules
@@ -876,25 +876,25 @@ fn firewall(c: &mut Checker, port: u16) {
                 ));
             } else if on > 0 {
                 c.hmm(format!(
-                    "no firewall rule allows inbound {proto_name} {p} for usb4xfer (the USB4 link is usually classed as a Public network)"
+                    "no firewall rule allows inbound {proto_name} {p} for cablecopy (the USB4 link is usually classed as a Public network)"
                 ));
-                c.info("run `usb4xfer setup`: one UAC prompt adds link-local-only rules and sets the link to Private".into());
+                c.info("run `cablecopy setup`: one UAC prompt adds link-local-only rules and sets the link to Private".into());
             }
         }
     } else {
         c.info(format!(
-            "check that TCP {port}, UDP {} and TCP {} (usb4xfer web) are allowed inbound",
+            "check that TCP {port}, UDP {} and TCP {} (cablecopy web) are allowed inbound",
             discovery::PORT,
-            usb4xfer::web::WEB_PORT
+            cablecopy::web::WEB_PORT
         ));
     }
 }
 
 /// A firewall rule made by `setup`, under this name or the former one
-/// (tbxfer, tbxfer-discovery, tbxfer-web).
+/// (usb4xfer*, tbxfer*).
 fn ours(name: &str) -> bool {
     let n = name.to_lowercase();
-    n.contains("usb4xfer") || n.contains("tbxfer")
+    n.contains("cablecopy") || n.contains("usb4xfer") || n.contains("tbxfer")
 }
 
 #[cfg(test)]
@@ -902,7 +902,7 @@ mod tests {
     use super::*;
 
     const NETSH: &str = r"
-Rule Name:                            usb4xfer
+Rule Name:                            cablecopy
 ----------------------------------------------------------------------
 Enabled:                              Yes
 Direction:                            In
@@ -914,23 +914,23 @@ Protocol:                             TCP
 LocalPort:                            Any
 RemotePort:                           Any
 Edge traversal:                       No
-Program:                              C:\Tools\usb4xfer\usb4xfer.exe
+Program:                              C:\Tools\cablecopy\cablecopy.exe
 InterfaceTypes:                       Any
 Security:                             NotRequired
 Rule source:                          Local Setting
 Action:                               Allow
 
-Rule Name:                            usb4xfer
+Rule Name:                            cablecopy
 ----------------------------------------------------------------------
 Enabled:                              Yes
 Direction:                            In
 Profiles:                             Private,Public
 Protocol:                             UDP
 LocalPort:                            Any
-Program:                              C:\Tools\usb4xfer\usb4xfer.exe
+Program:                              C:\Tools\cablecopy\cablecopy.exe
 Action:                               Allow
 
-Rule Name:                            usb4xfer-discovery
+Rule Name:                            cablecopy-discovery
 ----------------------------------------------------------------------
 Enabled:                              No
 Direction:                            In
@@ -971,13 +971,13 @@ Ok.
     fn windows_program_rules_count() {
         let rs = parse_netsh_rules(NETSH);
         assert_eq!(rs.len(), 3);
-        assert_eq!(rs[0].program, r"C:\Tools\usb4xfer\usb4xfer.exe");
-        let exe = r"c:\TOOLS\usb4xfer\USB4XFER.exe";
+        assert_eq!(rs[0].program, r"C:\Tools\cablecopy\cablecopy.exe");
+        let exe = r"c:\TOOLS\cablecopy\CABLECOPY.exe";
         assert!(rs[0].covers("TCP", 46702, exe));
         assert!(!rs[0].covers("UDP", 46703, exe));
         assert!(rs[1].covers("UDP", 46703, exe));
         // Another copy of the exe is not covered by a program rule.
-        assert!(!rs[0].covers("TCP", 46702, r"D:\other\usb4xfer.exe"));
+        assert!(!rs[0].covers("TCP", 46702, r"D:\other\cablecopy.exe"));
         // Disabled rules do not count.
         assert!(!rs[2].covers("UDP", 46703, exe));
     }

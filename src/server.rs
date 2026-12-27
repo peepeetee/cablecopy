@@ -2,7 +2,7 @@
 //! The receiver.
 //!
 //! Incoming files are written to temp files in a staging folder
-//! (`<dir>/.usb4xfer-partial`) and moved into place once verified, so an
+//! (`<dir>/.cablecopy-partial`) and moved into place once verified, so an
 //! interrupted transfer leaves nothing half-written in the destination tree.
 //!
 //! Resume: a temp file is named after its manifest entry (path, size,
@@ -43,46 +43,53 @@ const WRITERS_PER_CONN: usize = 4;
 /// Reported in hellos and beacons.
 pub const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-poc");
 /// The git commit this build is from (`-dirty` with uncommitted changes).
-pub const GIT_COMMIT: &str = env!("USB4XFER_COMMIT");
-/// `usb4xfer --version`: the version and the commit.
+pub const GIT_COMMIT: &str = env!("CABLECOPY_COMMIT");
+/// `cablecopy --version`: the version and the commit.
 pub const LONG_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "-poc (commit ",
-    env!("USB4XFER_COMMIT"),
+    env!("CABLECOPY_COMMIT"),
     ")"
 );
 
 /// Staging folder for incoming files, inside the destination directory.
-pub const PARTIAL_DIR: &str = ".usb4xfer-partial";
-/// The staging folder of the former name, tbxfer: its partial files are
-/// moved into [`PARTIAL_DIR`] so they resume.
-pub const OLD_PARTIAL_DIR: &str = ".tbxfer-partial";
+pub const PARTIAL_DIR: &str = ".cablecopy-partial";
+/// The staging folders of the former names: their partial files are moved
+/// into [`PARTIAL_DIR`] so they resume.
+pub const OLD_PARTIAL_DIRS: [&str; 2] = [".usb4xfer-partial", ".tbxfer-partial"];
 
 /// Whether a top-level name in a receive folder is a staging folder.
 pub fn is_partial_dir(name: &str) -> bool {
-    name.eq_ignore_ascii_case(PARTIAL_DIR) || name.eq_ignore_ascii_case(OLD_PARTIAL_DIR)
+    name.eq_ignore_ascii_case(PARTIAL_DIR)
+        || OLD_PARTIAL_DIRS
+            .iter()
+            .any(|o| name.eq_ignore_ascii_case(o))
 }
 
-/// Move the partial files of `<dir>/.tbxfer-partial` into `stage` (unless a
-/// file of the same name is there already) and remove the old folder if
-/// that empties it. Returns how many files were moved.
+/// Move the partial files of the staging folders of former names in `dir`
+/// into `stage` (unless a file of the same name is there already) and
+/// remove each old folder that this empties. Returns how many files were
+/// moved.
 fn adopt_old_partials(dir: &Path, stage: &Path) -> usize {
-    let old = dir.join(OLD_PARTIAL_DIR);
-    let Ok(rd) = fs::read_dir(&old) else {
-        return 0;
-    };
-    if !stage.exists() && fs::rename(&old, stage).is_ok() {
-        return fs::read_dir(stage).map_or(0, |r| r.count());
-    }
-    let _ = fs::create_dir_all(stage);
     let mut n = 0;
-    for e in rd.flatten() {
-        let to = stage.join(e.file_name());
-        if !to.exists() && fs::rename(e.path(), &to).is_ok() {
-            n += 1;
+    for name in OLD_PARTIAL_DIRS {
+        let old = dir.join(name);
+        let Ok(rd) = fs::read_dir(&old) else {
+            continue;
+        };
+        if !stage.exists() && fs::rename(&old, stage).is_ok() {
+            n += fs::read_dir(stage).map_or(0, |r| r.count());
+            continue;
         }
+        let _ = fs::create_dir_all(stage);
+        for e in rd.flatten() {
+            let to = stage.join(e.file_name());
+            if !to.exists() && fs::rename(e.path(), &to).is_ok() {
+                n += 1;
+            }
+        }
+        let _ = fs::remove_dir(&old); // only if empty
     }
-    let _ = fs::remove_dir(&old); // only if empty
     n
 }
 /// Partial files of interrupted transfers are deleted after this long.
@@ -175,7 +182,7 @@ impl ServerConfig {
     }
 }
 
-/// An open pairing window (`usb4xfer pair` / `serve --pair`).
+/// An open pairing window (`cablecopy pair` / `serve --pair`).
 struct PairWindow {
     code: String,
     until: Instant,
@@ -344,7 +351,7 @@ impl Session {
             active.remove(n);
         }
         if active.is_empty() {
-            // Leave no empty `.usb4xfer-partial` behind (only if empty: kept
+            // Leave no empty `.cablecopy-partial` behind (only if empty: kept
             // partial files stay). New sessions claim names, under this
             // lock, before they create the folder again.
             let _ = fs::remove_dir(&srv.stage);
@@ -588,7 +595,7 @@ impl Server {
         if adopted > 0 {
             hide_path(&stage);
             (cfg.log)(format!(
-                "moved {adopted} partly received file(s) from {OLD_PARTIAL_DIR} to {PARTIAL_DIR}"
+                "moved {adopted} partly received file(s) of a former version to {PARTIAL_DIR}"
             ));
         }
         Ok(Arc::new(Server {
@@ -692,7 +699,7 @@ impl Server {
             send_error(
                 &mut c,
                 &format!(
-                    "{} is not waiting to pair: run `usb4xfer pair` there first (it shows the code to type here)",
+                    "{} is not waiting to pair: run `cablecopy pair` there first (it shows the code to type here)",
                     self.hostname
                 ),
             );
@@ -777,7 +784,7 @@ impl Server {
                     refuse(
                         c,
                         &format!(
-                            "{} only accepts paired senders: run `usb4xfer pair` there and `usb4xfer pair --to ...` here",
+                            "{} only accepts paired senders: run `cablecopy pair` there and `cablecopy pair --to ...` here",
                             self.hostname
                         ),
                     );
@@ -789,7 +796,7 @@ impl Server {
                 refuse(
                     c,
                     &format!(
-                        "{} only accepts paired senders: update usb4xfer on this machine, then run `usb4xfer pair` there and `usb4xfer pair --to ...` here",
+                        "{} only accepts paired senders: update cablecopy on this machine, then run `cablecopy pair` there and `cablecopy pair --to ...` here",
                         self.hostname
                     ),
                 );
@@ -1342,7 +1349,7 @@ impl Server {
                     .unwrap_or_default();
                 st.tmp_name = st
                     .final_path
-                    .with_file_name(format!("{name}.usb4xfer-part-{session_tag}"));
+                    .with_file_name(format!("{name}.cablecopy-part-{session_tag}"));
                 rf.resumable = false;
             }
         }

@@ -2,7 +2,7 @@
 //! Pairing, authentication and optional encryption.
 //!
 //! Every machine has a long-term Ed25519 identity, made on first use and
-//! kept in the config folder ([`config_dir`]). `usb4xfer pair` introduces two
+//! kept in the config folder ([`config_dir`]). `cablecopy pair` introduces two
 //! machines once: the receiver shows a 6-digit code, the sender types it,
 //! and SPAKE2 (a password-authenticated key exchange: an eavesdropper learns
 //! nothing, and an active attacker gets one guess per attempt) turns the
@@ -61,17 +61,25 @@ pub fn fingerprint(id: &PeerId) -> String {
         .join(" ")
 }
 
-/// Where identity and peers live: `$USB4XFER_CONFIG_DIR` (or the former
-/// `$TBXFER_CONFIG_DIR`), else ~/Library/Application Support/usb4xfer
-/// (macOS), %APPDATA%\\usb4xfer (Windows), $XDG_CONFIG_HOME/usb4xfer or
-/// ~/.config/usb4xfer. The first time the default folder is used, the
-/// identity and pairings of the former tbxfer folder are copied into it.
+/// Where identity and peers live: `$CABLECOPY_CONFIG_DIR` (or the former
+/// `$USB4XFER_CONFIG_DIR`, `$TBXFER_CONFIG_DIR`), else ~/Library/Application Support/cablecopy
+/// (macOS), %APPDATA%\\cablecopy (Windows), $XDG_CONFIG_HOME/cablecopy or
+/// ~/.config/cablecopy. The first time the default folder is used, the
+/// identity and pairings of the folder of a former name (usb4xfer, else
+/// tbxfer) are copied into it.
+/// Former names of the app, newest first.
+pub const OLD_NAMES: [&str; 2] = ["usb4xfer", "tbxfer"];
+
 pub fn config_dir() -> PathBuf {
     if let Some(d) = crate::util::env_var_os("CONFIG_DIR") {
         return PathBuf::from(d);
     }
-    let dir = default_config_dir("usb4xfer");
-    migrate_config(&default_config_dir("tbxfer"), &dir);
+    let dir = default_config_dir("cablecopy");
+    for old in OLD_NAMES {
+        if migrate_config(&default_config_dir(old), &dir) {
+            break;
+        }
+    }
     dir
 }
 
@@ -97,7 +105,7 @@ fn default_config_dir(app: &str) -> PathBuf {
     }
 }
 
-/// Copy the files of `old` (the tbxfer config folder) into `new` if `new`
+/// Copy the files of `old` (the config folder of a former name) into `new` if `new`
 /// does not exist yet. The old folder is left as it was. Copies into a
 /// temporary folder first, so a failed copy is retried on the next run.
 pub fn migrate_config(old: &Path, new: &Path) -> bool {
@@ -108,7 +116,7 @@ pub fn migrate_config(old: &Path, new: &Path) -> bool {
         return false;
     };
     let tmp = parent.join(format!(
-        ".usb4xfer-migrate-{}",
+        ".cablecopy-migrate-{}",
         crate::util::random_bytes::<4>()
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -157,7 +165,7 @@ pub struct Auth {
     dir: Option<PathBuf>,
     peers: Mutex<Vec<PeerRec>>,
     /// Size and time of peers.json when last read or written, so a
-    /// running receiver notices pairings made by another usb4xfer process.
+    /// running receiver notices pairings made by another cablecopy process.
     stamp: Mutex<Option<FileStamp>>,
 }
 
@@ -403,7 +411,7 @@ impl ServerHandshake {
         }
         let peer = auth.peer(&c_id).ok_or_else(|| {
             format!(
-                "this receiver is not paired with the sender (key {}); run `usb4xfer pair` here and `usb4xfer pair --to ...` there",
+                "this receiver is not paired with the sender (key {}); run `cablecopy pair` here and `cablecopy pair --to ...` there",
                 fingerprint(&c_id)
             )
         })?;
@@ -432,7 +440,7 @@ pub fn client_handshake(
     let s_eph = unhex32(&offer.eph).ok_or("receiver sent a bad key")?;
     let peer = auth.peer(&s_id).ok_or_else(|| {
         format!(
-            "not paired with this receiver (key {}): run `usb4xfer pair` on it and `usb4xfer pair --to ...` here",
+            "not paired with this receiver (key {}): run `cablecopy pair` on it and `cablecopy pair --to ...` here",
             fingerprint(&s_id)
         )
     })?;
@@ -841,7 +849,7 @@ mod tests {
     #[test]
     fn migrates_former_config_dir() {
         let d = tempfile::TempDir::new().unwrap();
-        let (old, new) = (d.path().join("tbxfer"), d.path().join("usb4xfer"));
+        let (old, new) = (d.path().join("tbxfer"), d.path().join("cablecopy"));
         assert!(!migrate_config(&old, &new), "nothing to migrate");
         assert!(!new.exists());
         fs::create_dir(&old).unwrap();
@@ -996,7 +1004,7 @@ mod tests {
         }
     }
 
-    /// A running receiver sees pairings made by another process (`usb4xfer
+    /// A running receiver sees pairings made by another process (`cablecopy
     /// pair` while `serve` runs) and forgets removed ones.
     #[test]
     fn peers_reload_when_the_file_changes() {

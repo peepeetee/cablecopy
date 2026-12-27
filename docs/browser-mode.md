@@ -1,13 +1,13 @@
-# Browser mode: the other computer has no usb4xfer
+# Browser mode: the other computer has no cablecopy
 
-`usb4xfer web` serves a web page on the Thunderbolt link, so a computer without
-usb4xfer can download and upload with any browser (Safari, Chrome, Edge,
+`cablecopy web` serves a web page on the Thunderbolt link, so a computer without
+cablecopy can download and upload with any browser (Safari, Chrome, Edge,
 Firefox):
 
 ```sh
-usb4xfer web ~/Movies/project ~/notes.txt   # offer these; uploads go to ~/Downloads/usb4xfer
-usb4xfer web                                # offer the upload folder itself
-usb4xfer web big.iso --no-upload            # download only
+cablecopy web ~/Movies/project ~/notes.txt   # offer these; uploads go to ~/Downloads/cablecopy
+cablecopy web                                # offer the upload folder itself
+cablecopy web big.iso --no-upload            # download only
 ```
 
 It prints what to type on the other computer, one line per link address:
@@ -50,7 +50,7 @@ width:
 - **Upload** with a drop zone (or drop anywhere on the page), file and folder
   pickers, three files at a time, a progress bar with speed and time left for
   each, cancel and retry. Files over 64 MiB go in 64 MiB chunks
-  (`Content-Range` PUTs to a hidden `.usb4xfer-part-ID` file), so a dropped
+  (`Content-Range` PUTs to a hidden `.cablecopy-part-ID` file), so a dropped
   connection or a retry resumes where it stopped (the speed shown counts only
   what was sent after the resume). A name that is taken is reported as "Saved
   as name (1).ext". While the page shows a folder inside the upload folder,
@@ -60,7 +60,7 @@ width:
   USB4 cable (the interface name is in the tooltip; or, in amber, over Wi-Fi
   or another network), with the speed of the last large transfer. "Open elsewhere" shows the
   address with the key as text and as a QR code.
-- **Get usb4xfer** highlights the build for the visitor's system and gives the
+- **Get cablecopy** highlights the build for the visitor's system and gives the
   one command that starts it.
 - **Keyboard and screen readers**: real buttons and links, visible focus,
   labelled controls, `aria-sort` on the columns, live regions for upload
@@ -76,7 +76,7 @@ width:
   all") stream as a .zip: stored, no compression, ZIP64 above 4 GiB, length
   known in advance. Symlinks are not listed or followed.
 - **Upload.** Drop files or folders on the page, or use the file / folder
-  pickers. Each file streams to disk (a `.usb4xfer-part-*` temp file, renamed
+  pickers. Each file streams to disk (a `.cablecopy-part-*` temp file, renamed
   when complete), with the same path checks and the same `--on-exist`
   choices as `serve`: by default a folder that is already there is uploaded
   as `folder (1)/` (one drop or pick is one batch), a file as `name (1).ext`.
@@ -86,11 +86,11 @@ width:
 - **Same origin only.** Uploads and zip requests (PUT, POST) are refused when
   the browser says they come from another site (`Origin`, `Sec-Fetch-Site`);
   the session cookie is `SameSite=Strict` as well.
-- **Get usb4xfer.** The page offers the running executable itself, under its
-  release name (`usb4xfer-windows-amd64.exe`, `usb4xfer-darwin-arm64`, ...), plus
+- **Get cablecopy.** The page offers the running executable itself, under its
+  release name (`cablecopy-windows-amd64.exe`, `cablecopy-darwin-arm64`, ...), plus
   release builds for other systems with exactly those names next to the
   executable or in a `dist` folder beside or above it (nothing else: no
-  backups such as `usb4xfer-prev-*.exe`). Each comes with the commands to start
+  backups such as `cablecopy-prev-*.exe`). Each comes with the commands to start
   it under the name it downloads as.
 - The terminal shows each transfer as it runs and its final speed. On
   loopback (M1 Max) one 8 GiB file downloads at about 68 Gb/s with curl and a
@@ -100,17 +100,17 @@ width:
   Browsers cannot use IPv6 zone ids (`fe80::1%en5`), so the printed URLs are
   IPv4. If the machine's mDNS name resolves to a link address it is printed
   too (`http://My-Mac.local:46704/`).
-- **Tailscale / VPN on the PC.** usb4xfer pins its own sockets to the USB4
+- **Tailscale / VPN on the PC.** cablecopy pins its own sockets to the USB4
   interface, but a browser cannot. If a VPN holds a 169.254.0.0/16 route with
   a better metric (Tailscale does), the browser's traffic to the Mac goes into
-  the VPN and the page never loads. `usb4xfer doctor` on the PC detects this;
+  the VPN and the page never loads. `cablecopy doctor` on the PC detects this;
   the fix, in an admin PowerShell on the PC:
 
   ```powershell
   Get-NetAdapter | ? InterfaceDescription -match 'USB4|Thunderbolt' | % { Set-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -InterfaceMetric 1 }
   ```
 
-  When `usb4xfer web` runs on Windows it runs the same check and prints the fix
+  When `cablecopy web` runs on Windows it runs the same check and prints the fix
   for that machine.
-- Windows serving: `usb4xfer setup` adds the inbound rule for TCP 46704
+- Windows serving: `cablecopy setup` adds the inbound rule for TCP 46704
   (link-local peers only); `doctor` checks it.

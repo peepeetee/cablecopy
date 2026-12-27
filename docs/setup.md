@@ -6,13 +6,13 @@
    If not: "…" menu → Add Service → Interface: Thunderbolt Bridge.
 2. Leave it on "Using DHCP" (it self-assigns a 169.254 address once the cable is
    in and the other side answers).
-3. Plug the cable. `usb4xfer interfaces` should show `bridge0` as `up` with an
+3. Plug the cable. `cablecopy interfaces` should show `bridge0` as `up` with an
    address.
-4. If the application firewall is on, allow incoming connections for usb4xfer when
+4. If the application firewall is on, allow incoming connections for cablecopy when
    macOS asks.
 
 Note: there is a user report that Mac → Windows IP over Thunderbolt broke on
-macOS 26.2. `usb4xfer doctor` prints the macOS version and this warning.
+macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
 
 ## Windows 11
 
@@ -21,34 +21,34 @@ macOS 26.2. `usb4xfer doctor` prints the macOS version and this warning.
    should appear. If not, check Device Manager → Network adapters and update the
    USB4 / Thunderbolt driver from the laptop vendor.
 2. Wait until it shows a `169.254.x.x` address (`ipconfig`; can take a minute).
-3. Run **`usb4xfer setup`** once. It shows one UAC prompt, then adds inbound
-   firewall rules for TCP 46702, UDP 46703 and TCP 46704 (`usb4xfer web`) that
+3. Run **`cablecopy setup`** once. It shows one UAC prompt, then adds inbound
+   firewall rules for TCP 46702, UDP 46703 and TCP 46704 (`cablecopy web`) that
    accept **only link-local peers** (169.254.0.0/16, fe80::/10), and marks the USB4 network as Private.
    If another interface (Tailscale, a VPN) claims 169.254.0.0/16 with a
    better metric, it also sets the USB4 adapter's IPv4 interface metric to 1
    (and, if that is still not enough, the metric of its 169.254.0.0/16 route
-   to 0) in the same elevated run, so browsers (`usb4xfer web`) and other
+   to 0) in the same elevated run, so browsers (`cablecopy web`) and other
    programs that cannot pin their sockets reach the peer over the cable;
    `--keep-metric` leaves it alone.
-   `usb4xfer setup --undo` removes the rules and restores the automatic metric; `--dry-run` shows the exact
+   `cablecopy setup --undo` removes the rules and restores the automatic metric; `--dry-run` shows the exact
    PowerShell it would run. The manual equivalent, in an admin PowerShell:
 
    ```powershell
-   New-NetFirewallRule -DisplayName usb4xfer -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
-   New-NetFirewallRule -DisplayName usb4xfer-discovery -Direction Inbound -Protocol UDP -LocalPort 46703 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
-   New-NetFirewallRule -DisplayName usb4xfer-web -Direction Inbound -Protocol TCP -LocalPort 46704 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-discovery -Direction Inbound -Protocol UDP -LocalPort 46703 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-web -Direction Inbound -Protocol TCP -LocalPort 46704 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
    ```
 
 ## Linux
 
 The kernel's `thunderbolt-net` driver gives an interface named
 `thunderbolt0` once the cable is in and the other machine has Thunderbolt
-networking on. usb4xfer recognises it by name, by its driver
+networking on. cablecopy recognises it by name, by its driver
 (`/sys/class/net/*/device/driver` → `thunderbolt-net`) or by its bus
 (`device/subsystem` → `thunderbolt`), so a renamed interface is found too;
 any non-Wi-Fi interface with a 169.254 address is a fallback candidate.
 
-`usb4xfer setup` loads the module if needed (`modprobe thunderbolt-net`),
+`cablecopy setup` loads the module if needed (`modprobe thunderbolt-net`),
 brings the link up and sets MTU 9000 (`ip link set dev thunderbolt0 mtu
 9000`), with one pkexec (desktop) or sudo prompt; `--undo` restores 1500,
 `--dry-run` shows the commands. It does not touch the firewall, but prints
@@ -62,7 +62,7 @@ not survive a reboot; the NetworkManager profile (`ethernet.mtu 9000`) does.
 
 ## MTU and firewall on macOS
 
-On macOS, `usb4xfer setup` checks the application firewall, the Thunderbolt
+On macOS, `cablecopy setup` checks the application firewall, the Thunderbolt
 Bridge service and the bridge MTU, and fixes them through the standard admin
 password dialog, but only if something needs changing. The MTU is raised to
 9000 by default (`networksetup -setMTU bridge0 9000`, kept across reboots; the

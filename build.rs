@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Records the git commit for `usb4xfer version`.
+//! Records the git commit for `cablecopy version`.
 
 use std::process::Command;
 
@@ -16,7 +16,7 @@ fn main() {
     let commit = git(&["rev-parse", "--short=10", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some();
     println!(
-        "cargo:rustc-env=USB4XFER_COMMIT={commit}{}",
+        "cargo:rustc-env=CABLECOPY_COMMIT={commit}{}",
         if dirty { "-dirty" } else { "" }
     );
     // Rebuild when HEAD moves (a commit, a checkout) or the index changes.

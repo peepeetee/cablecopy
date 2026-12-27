@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>usb4xfer</title>
+<style>
+:root{--bg:#eef0f3;--side:#e4e7ec;--card:#fff;--fg:#1c1f24;--sub:#646b76;--line:#d9dde3;--acc:#2563eb;--acc2:#dbe7ff;--ok:#16803c;--warn:#b26a00;--bad:#c9302c;--hover:#f3f5f8}
+@media (prefers-color-scheme:dark){:root{--bg:#141619;--side:#1a1d21;--card:#202328;--fg:#e7e9ec;--sub:#99a0aa;--line:#30353c;--acc:#5b8fff;--acc2:#24324d;--ok:#3fbf6a;--warn:#e0a03a;--bad:#ff6b63;--hover:#272b31}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+header .logo{font-weight:700;font-size:16px;letter-spacing:.01em}
+header .me{color:var(--sub);font-size:13px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wrap{flex:1;display:flex;min-height:0}
+aside{width:300px;flex:none;background:var(--side);border-right:1px solid var(--line);padding:14px;overflow:auto}
+main{flex:1;padding:14px 18px;overflow:auto;min-width:0}
+h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--sub);margin:4px 0 8px}
+.peer{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;cursor:pointer}
+.peer:hover{border-color:var(--acc)}
+.peer.sel{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc2)}
+.peer .n{font-weight:600;display:flex;justify-content:space-between;gap:6px}
+.peer .d{color:var(--sub);font-size:12px;word-break:break-all}
+.badge{font-size:11px;font-weight:600;padding:1px 7px;border-radius:9px;white-space:nowrap}
+.badge.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.badge.no{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.empty{color:var(--sub);font-size:13px;padding:8px 2px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.tab{padding:8px 14px;cursor:pointer;border:0;background:none;color:var(--sub);font:inherit;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab.on{color:var(--fg);border-bottom-color:var(--acc);font-weight:600}
+.tab .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-left:6px;vertical-align:middle}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+button,.btn{font:inherit;padding:6px 13px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--fg);cursor:pointer}
+button:hover{background:var(--hover)}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.primary:disabled{opacity:.5;cursor:default}
+button.small{padding:3px 9px;font-size:12px}
+input[type=text],select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--fg)}
+.code{font:600 30px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em}
+#drop{border:2px dashed var(--line);border-radius:10px;padding:22px 12px;text-align:center;color:var(--sub)}
+#drop.over{border-color:var(--acc);background:var(--acc2);color:var(--fg)}
+ul.sel{list-style:none;margin:10px 0 0;padding:0;max-height:170px;overflow:auto}
+ul.sel li{display:flex;gap:8px;align-items:center;padding:4px 2px;border-bottom:1px solid var(--line);font-size:13px;word-break:break-all}
+ul.sel li span{flex:1}
+.x{border:0;background:none;color:var(--sub);cursor:pointer;font-size:15px;padding:0 4px}
+.job{padding:10px 0;border-bottom:1px solid var(--line)}
+.job:last-child{border-bottom:0}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0 4px}
+.fill{height:100%;background:var(--acc);width:0;transition:width .25s}
+.job.done .fill{background:var(--ok)}.job.failed .fill{background:var(--bad)}
+.sub{color:var(--sub);font-size:12.5px;font-variant-numeric:tabular-nums}
+pre.msg{white-space:pre-wrap;margin:6px 0 0;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:var(--sub)}
+.err{color:var(--bad)}
+.switch{position:relative;width:42px;height:24px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.switch span{position:absolute;inset:0;background:var(--line);border-radius:12px;cursor:pointer;transition:.2s}
+.switch span:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.switch input:checked+span{background:var(--ok)}
+.switch input:checked+span:before{transform:translateX(18px)}
+.chk{list-style:none;padding:0;margin:0}
+.chk li{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.chk li:last-child{border-bottom:0}
+.lvl{font:600 11px/18px ui-monospace,Menlo,monospace;width:42px;text-align:center;border-radius:4px;flex:none;height:18px}
+.lvl.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.lvl.warn{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.lvl.fail{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.lvl.info{background:var(--hover);color:var(--sub)}
+.chk li.text{color:var(--sub);padding-left:52px}
+.url{font:600 15px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.log{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;color:var(--sub);max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
+.hide{display:none!important}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80vw}
+#toast.on{opacity:.95}
+@media (max-width:720px){.wrap{flex-direction:column}aside{width:auto;border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">usb4xfer</span>
+  <span class="me" id="me"></span>
+  <button class="small" id="quit" title="Stop the app">Quit</button>
+</header>
+<div class="wrap">
+<aside>
+  <h3>Machines on the cable</h3>
+  <div id="peers"><div class="empty">Looking…</div></div>
+  <div class="row" style="margin:6px 0 16px">
+    <input type="text" id="other" class="grow" placeholder="Other address (host or IP)">
+  </div>
+  <h3>Pairing</h3>
+  <div class="card" style="padding:11px">
+    <div id="pairbox">
+      <div class="sub" style="margin-bottom:8px">Paired machines can send to each other and encrypt. Show a code here and type it on the other machine, or type the code the other machine shows.</div>
+      <div class="row"><button id="pshow">Show a code</button></div>
+      <div id="pshown" class="hide" style="margin-top:10px"><div class="code" id="pcode"></div><div class="sub" id="pstat"></div></div>
+      <div class="row" style="margin-top:10px"><input type="text" id="pin" placeholder="Code from the other machine" style="width:100%" maxlength="9" inputmode="numeric"></div>
+      <div class="row" style="margin-top:6px"><button id="penter" class="grow">Pair with the selected machine</button></div>
+      <div class="sub" id="presult" style="margin-top:6px"></div>
+    </div>
+  </div>
+  <h3>This machine</h3>
+  <div class="sub" id="mine"></div>
+</aside>
+<main>
+  <div class="tabs">
+    <button class="tab on" data-t="send">Send</button>
+    <button class="tab" data-t="receive">Receive<span class="dot hide" id="rdot"></span></button>
+    <button class="tab" data-t="doctor">Doctor</button>
+    <button class="tab" data-t="share">Share via browser<span class="dot hide" id="sdot"></span></button>
+  </div>
+
+  <section id="t-send">
+    <div class="card">
+      <div class="row" style="margin-bottom:10px"><span class="sub">To:</span> <b id="to">pick a machine on the left</b></div>
+      <div id="drop">Drop files or folders here<br>
+        <span style="font-size:12px">(dropped items are copied to a staging folder first; the buttons send straight from disk)</span>
+        <div class="row" style="justify-content:center;margin-top:10px"><button id="pfiles">Choose files…</button><button id="pfolder">Choose folder…</button></div>
+      </div>
+      <ul class="sel" id="sel"></ul>
+      <div class="row" style="margin-top:12px">
+        <label class="row" style="gap:6px"><input type="checkbox" id="enc"> Encrypt (paired machines)</label>
+        <span class="grow"></span>
+        <label class="row" style="gap:6px">If it is already there:
+          <select id="onex"><option value="">receiver decides</option><option value="rename">keep both (rename)</option><option value="skip">skip identical files</option><option value="overwrite">overwrite</option></select></label>
+        <button class="primary" id="go" disabled>Send</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row"><b class="grow">Transfers</b><button class="small" id="clear">Clear finished</button></div>
+      <div id="jobs"><div class="empty">Nothing sent yet.</div></div>
+    </div>
+  </section>
+
+  <section id="t-receive" class="hide">
+    <div class="card">
+      <div class="row">
+        <label class="switch"><input type="checkbox" id="ron"><span></span></label>
+        <b id="rstate" class="grow">Not receiving</b>
+      </div>
+      <div class="row" style="margin-top:12px"><span class="sub">Folder:</span><span id="rdir" class="grow" style="word-break:break-all"></span><button class="small" id="rchange">Change…</button></div>
+      <label class="row" style="gap:6px;margin-top:10px"><input type="checkbox" id="ropen"> Also accept machines that are not paired</label>
+      <div class="sub" id="raddr" style="margin-top:8px"></div>
+      <div class="err" id="rerr"></div>
+    </div>
+    <div class="card">
+      <b>Recent transfers</b>
+      <div id="recent"><div class="empty">None yet.</div></div>
+      <details><summary>Log</summary><div class="log" id="rlog"></div></details>
+    </div>
+  </section>
+
+  <section id="t-doctor" class="hide">
+    <div class="card">
+      <div class="row"><span class="grow">Checks the cable link, the other machine, routes and the firewall.</span><button class="primary" id="drun">Run checks</button></div>
+      <div class="sub" id="dstat" style="margin-top:6px"></div>
+      <ul class="chk" id="dout" style="margin-top:10px"></ul>
+    </div>
+  </section>
+
+  <section id="t-share" class="hide">
+    <div class="card">
+      <p style="margin-top:0">For a computer without usb4xfer: it opens an address in its browser to download from and upload to this machine's receive folder (and can download usb4xfer itself).</p>
+      <div class="row"><button class="primary" id="son">Start sharing</button><button id="soff" class="hide">Stop sharing</button></div>
+      <div id="sinfo" class="hide" style="margin-top:14px">
+        <div class="sub">On the other computer, open:</div>
+        <div id="surls"></div>
+        <div style="margin-top:10px"><span class="sub">Access key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
+        <div id="sqr" style="margin-top:10px;width:132px;height:132px;background:#fff;border-radius:6px" title="The first address, with the key, as a QR code"></div>
+        <div class="sub" id="sroots" style="margin-top:8px"></div>
+        <div id="sact" style="margin-top:8px"></div>
+      </div>
+      <div class="err" id="serr"></div>
+    </div>
+  </section>
+</main>
+</div>
+<div id="toast"></div>
+<script>
+(function(){
+var T=(location.hash.match(/t=([0-9a-f]+)/)||[])[1]||'';
+var $=function(id){return document.getElementById(id)};
+var S={},sel=null,picked=[],staged=null,stagedNames=[],last={},tab='send';
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function hb(n){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?2:1):n)+' '+u[i]}
+function toast(m){var t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove('on')},3500)}
+function api(method,path,body){return fetch(path,{method:method,headers:{'X-Token':T,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}).then(function(r){return r.json().catch(function(){return{error:'HTTP '+r.status}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
+if(!T){document.body.innerHTML='<p style="padding:24px">Open usb4xfer from the address it printed (it carries the access token).</p>';return}
+
+document.querySelectorAll('.tab').forEach(function(b){b.onclick=function(){tab=b.dataset.t;document.querySelectorAll('.tab').forEach(function(x){x.classList.toggle('on',x===b)});['send','receive','doctor','share'].forEach(function(k){$('t-'+k).classList.toggle('hide',k!==tab)})}});
+
+function target(){var o=$('other').value.trim();return o||sel}
+function peerLabel(){var o=$('other').value.trim();if(o)return o;var p=(S.peers||[]).filter(function(p){return p.addr===sel})[0];return p?p.name+' ('+p.show+')':''}
+$('other').oninput=function(){if($('other').value.trim()){sel=null}renderPeers();renderSend()};
+
+function renderPeers(){var ps=S.peers||[],h='';
+if(!sel&&!$('other').value.trim()&&ps.length===1&&!renderPeers.auto){sel=ps[0].addr;renderPeers.auto=1}
+if(!ps.length)h='<div class="empty">'+(S.discovery===false?'Discovery is off.':'No other machine found yet. Run usb4xfer (serve or app, receiving) on the other machine and connect the cable.')+'</div>';
+ps.forEach(function(p){var mtu=p.mtu?('MTU '+p.mtu):'MTU ?';
+h+='<div class="peer'+(p.addr===sel?' sel':'')+'" data-a="'+esc(p.addr)+'"><div class="n"><span>'+esc(p.name)+'</span><span class="badge '+(p.paired?'ok':'no')+'">'+(p.paired?'paired':'not paired')+'</span></div>'+
+'<div class="d">'+esc(p.os)+' · '+esc(mtu)+' · via '+esc(p.iface)+'</div><div class="d">'+esc(p.addrs.join(', '))+'</div>'+
+(p.key?'<div class="d">key '+esc(p.key)+'</div>':'')+(p.mtu_warning?'<div class="d" style="color:var(--warn)">'+esc(p.mtu_warning)+'</div>':'')+'</div>'});
+$('peers').innerHTML=h;
+$('peers').querySelectorAll('.peer').forEach(function(d){d.onclick=function(){sel=d.dataset.a;$('other').value='';renderPeers();renderSend()}})}
+
+function renderSend(){var l=peerLabel();$('to').textContent=l||'pick a machine on the left';
+var h='';picked.forEach(function(p,i){h+='<li><span>'+esc(p)+'</span><button class="x" data-i="'+i+'" title="Remove">×</button></li>'});
+if(staged)h+='<li><span>'+esc(stagedNames.length+' dropped item(s): '+stagedNames.slice(0,5).join(', ')+(stagedNames.length>5?'…':''))+'</span><button class="x" data-s="1" title="Remove">×</button></li>';
+$('sel').innerHTML=h;
+$('sel').querySelectorAll('.x').forEach(function(b){b.onclick=function(){if(b.dataset.s){staged=null;stagedNames=[]}else picked.splice(+b.dataset.i,1);renderSend()}});
+$('go').disabled=!(l&&(picked.length||staged))||uploading}
+
+function pick(folder){api('POST','/api/pick',{folder:folder}).then(function(j){j.paths.forEach(function(p){if(picked.indexOf(p)<0)picked.push(p)});renderSend()}).catch(function(e){toast(e.message)})}
+$('pfiles').onclick=function(){pick(false)};$('pfolder').onclick=function(){pick(true)};
+
+// Drag and drop: upload into a staging folder, then send from there.
+var uploading=false,drop=$('drop');
+function walk(entry,path,out){return new Promise(function(res){
+if(entry.isFile){entry.file(function(f){out.push({file:f,rel:path+f.name});res()},function(){res()})}
+else if(entry.isDirectory){var rd=entry.createReader(),all=[];(function more(){rd.readEntries(function(es){if(!es.length){Promise.all(all.map(function(e){return walk(e,path+entry.name+'/',out)})).then(res)}else{all=all.concat(Array.prototype.slice.call(es));more()}},function(){res()})})()}else res()})}
+['dragenter','dragover'].forEach(function(t){drop.addEventListener(t,function(e){e.preventDefault();drop.classList.add('over')})});
+['dragleave','drop'].forEach(function(t){drop.addEventListener(t,function(e){e.preventDefault();drop.classList.remove('over')})});
+document.addEventListener('dragover',function(e){e.preventDefault()});document.addEventListener('drop',function(e){e.preventDefault()});
+drop.addEventListener('drop',function(e){var items=e.dataTransfer.items,out=[],ps=[];
+if(items&&items.length&&items[0].webkitGetAsEntry){for(var i=0;i<items.length;i++){var en=items[i].webkitGetAsEntry();if(en)ps.push(walk(en,'',out))}}
+else{var fs=e.dataTransfer.files;for(var j=0;j<fs.length;j++)out.push({file:fs[j],rel:fs[j].name})}
+Promise.all(ps).then(function(){if(out.length)upload(out)})});
+function upload(list){uploading=true;renderSend();var tot=0,done=0;list.forEach(function(x){tot+=x.file.size});
+var tops={};list.forEach(function(x){tops[x.rel.split('/')[0]]=1});
+api('POST','/api/stage/new').then(function(j){var b=j.batch,i=0;
+function next(){if(i>=list.length){staged=b;stagedNames=Object.keys(tops);uploading=false;toast('Dropped items ready to send');renderSend();return}
+var x=list[i++],xhr=new XMLHttpRequest();
+xhr.open('PUT','/api/stage?batch='+b+'&path='+encodeURIComponent(x.rel)+'&mtime='+(x.file.lastModified||''));
+xhr.setRequestHeader('X-Token',T);
+xhr.upload.onprogress=function(e){$('to').textContent='copying dropped files: '+hb(done+e.loaded)+' of '+hb(tot)};
+xhr.onload=function(){if(xhr.status!==200){uploading=false;toast('Could not copy '+x.rel);renderSend();return}done+=x.file.size;next()};
+xhr.onerror=function(){uploading=false;toast('Copy failed');renderSend()};xhr.send(x.file)}
+next()}).catch(function(e){uploading=false;toast(e.message);renderSend()})}
+
+$('go').onclick=function(){var to=target();if(!to)return;
+var reqs=[];if(picked.length)reqs.push({to:to,paths:picked.slice(),encrypt:$('enc').checked,on_exist:$('onex').value});
+if(staged)reqs.push({to:to,staged:staged,encrypt:$('enc').checked,on_exist:$('onex').value});
+picked=[];staged=null;stagedNames=[];renderSend();
+reqs.forEach(function(r){api('POST','/api/send',r).then(refresh).catch(function(e){toast(e.message)})})};
+$('clear').onclick=function(){api('POST','/api/jobs/clear').then(refresh)};
+
+function renderJobs(){var js=S.jobs||[],h='';if(!js.length)h='<div class="empty">Nothing sent yet.</div>';
+js.forEach(function(j){var done=j.sent+j.reused,pct=j.total?100*done/j.total:100,rate=j.bps/1e9;
+var avg=j.secs>0?j.sent*8/j.secs/1e9:0,st;
+if(j.state==='running')st=hb(done)+' of '+hb(j.total)+' · '+rate.toFixed(2)+' Gb/s · '+j.secs.toFixed(0)+' s';
+else if(j.state==='finalizing'){pct=100;st='all data sent; the receiver is checking and moving files… '+j.secs.toFixed(0)+' s'}
+else if(j.state==='done'){pct=100;st=j.sent?'done: '+hb(j.sent)+' in '+j.secs.toFixed(2)+' s · '+avg.toFixed(2)+' Gb/s average':'done: nothing needed sending ('+j.secs.toFixed(2)+' s)'}
+else st='failed after '+j.secs.toFixed(1)+' s';
+h+='<div class="job '+j.state+'"><div class="row"><b class="grow">'+esc(j.label)+'</b><span class="sub">to '+esc(j.to)+' · '+j.files+' file(s)'+(j.encrypt?' · encrypted':'')+'</span></div>'+
+'<div class="bar"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div><div class="sub">'+esc(st)+'</div>'+
+(j.message?'<pre class="msg'+(j.state==='failed'?' err':'')+'">'+esc(j.message)+'</pre>':'')+'</div>'});
+$('jobs').innerHTML=h}
+
+function renderReceive(){var r=S.receive||{};$('ron').checked=!!r.on;$('rdot').classList.toggle('hide',!r.on);
+$('rstate').textContent=r.on?'Receiving':'Not receiving';$('rdir').textContent=r.dir||'';if(r.on)$('ropen').checked=!!r.open;
+$('raddr').textContent=r.on?(r.addrs&&r.addrs.length?'Listening on '+r.addrs.join(', '):'Waiting for the cable link (no Thunderbolt address yet)'):'';
+$('rerr').textContent=r.error||'';
+var rc=r.recent||[];$('recent').innerHTML=rc.length?'<div class="log" style="max-height:none">'+rc.map(esc).join('\n')+'</div>':'<div class="empty">None yet.</div>';
+$('rlog').textContent=(r.log||[]).join('\n')}
+$('ron').onchange=function(){api('POST','/api/receive',{on:$('ron').checked,open:$('ropen').checked}).then(refresh).catch(function(e){toast(e.message);refresh()})};
+$('ropen').onchange=function(){if(!$('ron').checked)return;api('POST','/api/receive',{on:true,open:$('ropen').checked}).then(refresh).catch(function(e){toast(e.message)})};
+$('rchange').onclick=function(){api('POST','/api/pick',{folder:true}).then(function(j){if(!j.paths.length)return;
+return api('POST','/api/receive',{on:!!(S.receive&&S.receive.on),dir:j.paths[0],open:$('ropen').checked}).then(refresh)}).catch(function(e){toast(e.message)})};
+
+function renderPair(){var p=S.pairing;$('pshown').classList.toggle('hide',!p);if(p){$('pcode').textContent=p.code;$('pstat').textContent=p.status}}
+$('pshow').onclick=function(){api('POST','/api/pair/show').then(refresh).catch(function(e){toast(e.message)})};
+$('penter').onclick=function(){var to=target();if(!to){toast('Select the machine that shows the code');return}
+$('presult').textContent='pairing…';api('POST','/api/pair/enter',{to:to,code:$('pin').value}).then(function(j){$('presult').textContent='Paired with '+j.name+' (key '+j.key+')';$('pin').value='';refresh()}).catch(function(e){$('presult').textContent=e.message})};
+
+function renderDoctor(){var d=S.doctor||{};$('drun').disabled=!!d.running||d.available===false;
+$('dstat').textContent=d.available===false?'Not available.':d.running?'Running checks…':(d.ago!=null?'Last run '+d.ago+' s ago':'');
+var h='';(d.checks||[]).forEach(function(c){if(c.level==='text'){if(c.text.trim())h+='<li class="text">'+esc(c.text)+'</li>'}else h+='<li><span class="lvl '+c.level+'">'+c.level+'</span><span>'+esc(c.text)+'</span></li>'});
+$('dout').innerHTML=h}
+$('drun').onclick=function(){api('POST','/api/doctor').then(refresh).catch(function(e){toast(e.message)})};
+
+function renderShare(){var s=S.share||{};$('sdot').classList.toggle('hide',!s.on);$('son').classList.toggle('hide',!!s.on);$('soff').classList.toggle('hide',!s.on);$('sinfo').classList.toggle('hide',!s.on);
+if(s.on){$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">No cable address yet; it appears here when the link comes up.</div>';
+$('skey').textContent=s.key;if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);$('sroots').textContent='Sharing '+(s.roots||[]).join(', ');
+$('sact').innerHTML=(s.active||[]).map(function(x){return '<div class="sub">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+' '+hb(x.done)+' of '+hb(x.total)+'</div>'}).join('')}}
+$('son').onclick=function(){$('serr').textContent='';api('POST','/api/share',{on:true}).then(refresh).catch(function(e){$('serr').textContent=e.message})};
+$('soff').onclick=function(){api('POST','/api/share',{on:false}).then(refresh)};
+
+$('quit').onclick=function(){if(!confirm('Stop usb4xfer? Receiving and sharing stop too.'))return;api('POST','/api/quit').then(function(){document.body.innerHTML='<p style="padding:24px">usb4xfer has stopped. You can close this tab.</p>'})};
+
+function render(){$('me').textContent=S.host+' · '+S.os+' · v'+S.version;
+$('mine').innerHTML=esc(S.host)+'<br>key '+esc(S.key)+'<br>paired with: '+((S.paired||[]).map(function(p){return esc(p.name)}).join(', ')||'nobody yet');
+renderPeers();renderSend();renderJobs();renderReceive();renderPair();renderDoctor();renderShare()}
+var failing=0;
+function refresh(){return api('GET','/api/state').then(function(j){S=j;failing=0;render()}).catch(function(){if(++failing==3)toast('Lost the connection to usb4xfer')})}
+refresh();setInterval(refresh,700);
+})();
+</script>
+</body>
+</html>

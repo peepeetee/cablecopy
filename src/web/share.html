@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{TITLE}} · usb4xfer on {{HOST}}</title>
+<style>{{CSS}}</style>
+</head>
+<body>
+{{ICONS}}
+<a class="skip" href="#rows">Skip to the file list</a>
+<header class="top">
+  <div class="wrap top-in">
+    <div class="who">
+      <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-bolt"/></svg><span>usb4xfer</span></div>
+      <h1><span class="muted">Files on</span> {{HOST}}</h1>
+      <p id="link" class="chip" role="status" hidden></p>
+    </div>
+    <button id="qrbtn" class="btn" type="button" aria-haspopup="dialog">
+      <svg aria-hidden="true"><use href="#i-qr"/></svg><span>Open elsewhere</span>
+    </button>
+  </div>
+</header>
+
+<main class="wrap" id="main">
+  <section class="card files-card" aria-labelledby="fh">
+    <h2 id="fh" class="sr-only">Shared files</h2>
+    <div class="toolbar">
+      <nav id="crumbs" class="crumbs" aria-label="Folder path"></nav>
+      <div class="tb-right">
+        <label class="search">
+          <svg aria-hidden="true"><use href="#i-search"/></svg>
+          <span class="sr-only">Filter this folder</span>
+          <input id="q" type="search" placeholder="Filter  ( / )" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="sortsel"><span class="sr-only">Sort by</span>
+          <select id="sortsel">
+            <option value="name">Name A–Z</option><option value="name-d">Name Z–A</option>
+            <option value="date-d">Newest first</option><option value="date">Oldest first</option>
+            <option value="size-d">Largest first</option><option value="size">Smallest first</option>
+          </select>
+        </label>
+        <a id="all" class="btn primary" href="/all.zip">
+          <svg aria-hidden="true"><use href="#i-download"/></svg><span>Download all</span>
+        </a>
+      </div>
+    </div>
+    <div class="tablewrap">
+      <table class="files" aria-describedby="summary">
+        <thead>
+          <tr>
+            <th class="c-sel"><input type="checkbox" id="selall" aria-label="Select all"></th>
+            <th class="c-name" data-sort="name"><button type="button">Name<svg aria-hidden="true"><use href="#i-sort"/></svg></button></th>
+            <th class="c-size" data-sort="size"><button type="button">Size<svg aria-hidden="true"><use href="#i-sort"/></svg></button></th>
+            <th class="c-date" data-sort="date"><button type="button">Modified<svg aria-hidden="true"><use href="#i-sort"/></svg></button></th>
+            <th class="c-act"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="rows" tabindex="-1"></tbody>
+      </table>
+    </div>
+    <noscript><ul class="plain">{{PLAIN}}</ul></noscript>
+    <p id="summary" class="summary muted"></p>
+  </section>
+
+  <div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
+    <span id="selinfo"></span>
+    <button id="selzip" class="btn primary" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Download .zip</span></button>
+    <button id="selclear" class="btn" type="button">Clear</button>
+  </div>
+
+  <section id="up" class="card" aria-labelledby="uph" hidden>
+    <div class="card-head">
+      <h2 id="uph">Send files to {{HOST}}</h2>
+      <button id="upclear" class="btn small" type="button" hidden>Clear finished</button>
+    </div>
+    <div id="drop" class="drop">
+      <svg class="drop-ic" aria-hidden="true"><use href="#i-upload"/></svg>
+      <p class="drop-t"><b>Drop files or folders here</b></p>
+      <p class="drop-b">
+        <button id="pfb" class="btn primary" type="button" aria-describedby="updest">Choose files</button>
+        <button id="pdb" class="btn" type="button" aria-describedby="updest">Choose a folder</button>
+        <input id="pf" type="file" multiple hidden>
+        <input id="pd" type="file" webkitdirectory multiple hidden>
+      </p>
+      <p id="updest" class="muted small"></p>
+    </div>
+    <div id="uptotal" class="uptotal" hidden>
+      <div class="bar"><div id="upfill"></div></div>
+      <p id="upstat" class="muted small" aria-live="polite"></p>
+    </div>
+    <ul id="uplist" class="uplist" aria-label="Uploads"></ul>
+  </section>
+
+  <section id="get" class="card" aria-labelledby="geth" hidden>
+    <div class="card-head">
+      <h2 id="geth">Get usb4xfer for this computer</h2>
+    </div>
+    <p class="muted">The browser is the easy way. For full speed (10+ Gb/s, folders with thousands
+      of files, every chunk verified) run the app on this computer too:</p>
+    <div id="apps" class="apps"></div>
+    <div id="runbox" class="runbox" hidden>
+      <p class="small muted" id="runlbl"></p>
+      <div class="cmd"><code id="runcmd" class="one" tabindex="0"></code><button id="runcopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+      <p class="small muted" id="runnote"></p>
+    </div>
+  </section>
+
+  <footer class="foot muted small">
+    Single files resume if the connection drops; uploads larger than 64 MiB resume too.
+    Links work only in browsers that entered the key (copied links include it).
+  </footer>
+</main>
+
+<div id="dropov" class="dropov" hidden aria-hidden="true">
+  <div><svg aria-hidden="true"><use href="#i-upload"/></svg><b>Drop to send to {{HOST}}</b></div>
+</div>
+
+<dialog id="pv" class="pv" aria-labelledby="pvt">
+  <div class="pv-head">
+    <div class="pv-title"><b id="pvt"></b><span id="pvs" class="muted small"></span></div>
+    <button id="pvprev" class="btn icon" type="button" aria-label="Previous (←)" title="Previous (←)"><svg aria-hidden="true"><use href="#i-left"/></svg></button>
+    <span id="pvpos" class="pv-pos muted small"></span>
+    <button id="pvnext" class="btn icon" type="button" aria-label="Next (→)" title="Next (→)"><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+    <a id="pvdl" class="btn small" href="#" download title="Download" aria-label="Download"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></a>
+    <button id="pvx" class="btn icon" type="button" aria-label="Close preview"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div id="pvbody" class="pv-body"></div>
+</dialog>
+
+<dialog id="qrd" class="qrd" aria-labelledby="qrt">
+  <div class="pv-head">
+    <b id="qrt">Open this page on another device</b>
+    <button id="qrx" class="btn icon" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <img id="qrimg" alt="QR code of this page's address with the access key" width="200" height="200">
+  <div class="cmd"><code id="qrurl"></code><button id="qrcopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+  <p class="small muted">The address includes the access key. It works on a device connected to
+    this link (the USB4 cable or the same local network as this address); phones usually are not.</p>
+</dialog>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<script id="boot" type="application/json">{{BOOT}}</script>
+<script>{{JS}}</script>
+</body>
+</html>

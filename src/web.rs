@@ -1,0 +1,2244 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `usb4xfer web`: a small HTTP server so a computer without usb4xfer can
+//! download and upload files with a browser over the Thunderbolt link.
+//!
+//! HTTP/1.1 with keep-alive, one thread per connection, std only. Every
+//! request needs the access key (as `?k=` once, then an HttpOnly cookie).
+//! Downloads stream from disk with Content-Length and single byte ranges
+//! (so browsers can resume); folders stream as stored ZIP files; uploads
+//! stream to a temp file and are moved into place (see [`OnExist`]).
+
+use crate::sanitize::{safe_join, sanitize_rel};
+use crate::server::{claim_dir, is_partial_dir, same_contents, unique_path, Logger, OnExist};
+use crate::util::{free_space, gbps, hostname, human_bytes, random_bytes, show_path, tune_stream};
+use crate::zipstream::{civil, unix_secs, write_zip, zip_len, ZipEntry};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// Default TCP port for `usb4xfer web`.
+pub const WEB_PORT: u16 = 46704;
+/// Letters and digits that cannot be confused when read aloud or typed
+/// (no 0/o, 1/l/i).
+const KEY_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+pub const KEY_LEN: usize = 6;
+/// Entries examined when sizing the folders on one page.
+const SIZE_BUDGET: usize = 50_000;
+const IO_BUF: usize = 1 << 20;
+/// Largest form body accepted (the multi-select zip request).
+const FORM_MAX: u64 = 4 << 20;
+
+pub struct WebConfig {
+    /// Files and folders offered for download.
+    pub roots: Vec<PathBuf>,
+    /// Where uploads go; `None` turns uploads off.
+    pub upload_dir: Option<PathBuf>,
+    pub key: String,
+    /// usb4xfer binaries offered under "Get usb4xfer", as (name, file).
+    pub apps: Vec<(String, PathBuf)>,
+    /// Started by `usb4xfer app` (where the access key is shown).
+    pub from_app: bool,
+    pub on_exist: OnExist,
+    pub log: Logger,
+}
+
+/// One download or upload in flight.
+pub struct Xfer {
+    pub name: String,
+    pub peer: String,
+    pub upload: bool,
+    pub total: u64,
+    pub done: AtomicU64,
+    pub start: Instant,
+}
+
+struct Root {
+    name: String,
+    path: PathBuf,
+    dir: bool,
+}
+
+pub struct WebServer {
+    roots: Vec<Root>,
+    upload_dir: Option<PathBuf>,
+    key: String,
+    token: String,
+    cookie: String,
+    apps: Vec<(String, PathBuf)>,
+    from_app: bool,
+    log: Logger,
+    host: String,
+    xfers: Mutex<Vec<Arc<Xfer>>>,
+    rename_lock: Mutex<()>,
+    bad_keys: AtomicU32,
+    on_exist: OnExist,
+    /// (upload batch, top-level folder) -> folder name used, for
+    /// `--on-exist rename`: one dropped folder lands in one new folder.
+    batches: Mutex<HashMap<(String, String), (String, Instant)>>,
+    /// Chunked uploads in progress: id -> when the first chunk came.
+    chunked: Mutex<HashMap<String, Instant>>,
+    /// Interfaces, refreshed at most every 30 s (listing them may run
+    /// system tools).
+    ifaces: Mutex<Option<(Instant, Vec<crate::netif::Iface>)>>,
+    /// Speed of the last large transfer per peer, in Gb/s.
+    speeds: Mutex<HashMap<String, f64>>,
+}
+
+/// A fresh access key, e.g. "k7m2qp".
+pub fn new_key() -> String {
+    let mut out = String::new();
+    while out.len() < KEY_LEN {
+        for b in random_bytes::<16>() {
+            // Rejection sampling keeps every character equally likely.
+            let lim = 256 - 256 % KEY_ALPHABET.len();
+            if (b as usize) < lim && out.len() < KEY_LEN {
+                out.push(KEY_ALPHABET[b as usize % KEY_ALPHABET.len()] as char);
+            }
+        }
+    }
+    out
+}
+
+/// Check a key chosen with `usb4xfer web --key`: 6 to 20 letters or digits
+/// (case, spaces and dashes ignored). Returns it normalised.
+pub fn parse_key(k: &str) -> Result<String, String> {
+    let n: String = k
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    if !(6..=20).contains(&n.len()) || !n.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("the key must be 6 to 20 letters or digits".into());
+    }
+    Ok(n)
+}
+
+/// Whether `given` is the key: case, spaces and dashes are ignored, and the
+/// comparison takes the same time wherever the first difference is.
+pub fn key_matches(given: &str, key: &str) -> bool {
+    let norm = |s: &str| -> Vec<u8> {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .flat_map(|c| c.to_lowercase())
+            .collect::<String>()
+            .into_bytes()
+    };
+    let (g, k) = (norm(given), norm(key));
+    if k.is_empty() || g.len() != k.len() {
+        return false;
+    }
+    g.iter().zip(&k).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+/// Outcome of a `Range` header against a resource of a given size.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Range {
+    /// Send everything (no header, or one we ignore: multiple ranges,
+    /// another unit, bad syntax).
+    Full,
+    /// Inclusive first and last byte.
+    Part(u64, u64),
+    /// 416.
+    Unsatisfiable,
+}
+
+/// Parse a single `bytes=` range (RFC 9110 14.1.2).
+pub fn parse_range(h: Option<&str>, size: u64) -> Range {
+    let Some(h) = h else { return Range::Full };
+    let Some(spec) = h.trim().strip_prefix("bytes=") else {
+        return Range::Full;
+    };
+    if spec.contains(',') {
+        return Range::Full;
+    }
+    let Some((a, b)) = spec.trim().split_once('-') else {
+        return Range::Full;
+    };
+    let (a, b) = (a.trim(), b.trim());
+    let num = |s: &str| -> Option<u64> {
+        if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+            None
+        } else {
+            s.parse().ok()
+        }
+    };
+    if a.is_empty() {
+        // Suffix: the last n bytes.
+        return match num(b) {
+            Some(0) => Range::Unsatisfiable,
+            Some(_) if size == 0 => Range::Unsatisfiable,
+            Some(n) => Range::Part(size.saturating_sub(n), size - 1),
+            None => Range::Full,
+        };
+    }
+    let Some(first) = num(a) else {
+        return Range::Full;
+    };
+    let last = if b.is_empty() {
+        None
+    } else {
+        match num(b) {
+            Some(l) if l >= first => Some(l),
+            _ => return Range::Full,
+        }
+    };
+    if first >= size {
+        return Range::Unsatisfiable;
+    }
+    Range::Part(first, last.map_or(size - 1, |l| l.min(size - 1)))
+}
+
+/// Percent-encode everything but RFC 3986 unreserved characters.
+pub fn pct_encode(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+/// Decode %XX (and '+' as space when `plus`); `None` for bad escapes or
+/// invalid UTF-8.
+pub fn pct_decode(s: &str, plus: bool) -> Option<String> {
+    let b = s.as_bytes();
+    let mut o = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let h = s.get(i + 1..i + 3)?;
+                o.push(u8::from_str_radix(h, 16).ok()?);
+                i += 3;
+            }
+            b'+' if plus => {
+                o.push(b' ');
+                i += 1;
+            }
+            c => {
+                o.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(o).ok()
+}
+
+/// `attachment` with an ASCII fallback name and the exact UTF-8 name
+/// (RFC 6266 / RFC 5987), which every current browser uses.
+pub fn content_disposition(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !"\"\\%;".contains(c) || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut ext = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            ext.push(b as char);
+        } else {
+            ext.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{ext}")
+}
+
+/// IMF-fixdate, as in `Last-Modified`.
+pub fn http_date(secs: u64) -> String {
+    let days = (secs / 86400) as i64;
+    let (y, m, d) = civil(days);
+    let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+    let mon = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][m as usize - 1];
+    let r = secs % 86400;
+    format!(
+        "{wd}, {d:02} {mon} {y} {:02}:{:02}:{:02} GMT",
+        r / 3600,
+        (r / 60) % 60,
+        r % 60
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+/// Names we never list or serve: our own partial files.
+fn hidden(name: &str) -> bool {
+    name.contains(".usb4xfer-part-") || name.contains(".tbxfer-part-") || is_partial_dir(name)
+}
+
+/// `--on-exist skip`: `dest` is a file with the same size, the same time
+/// (if the browser sent one) and the same contents as the upload in `tmp`.
+fn same_file(dest: &Path, tmp: &Path, mtime: Option<std::time::SystemTime>) -> bool {
+    let (Ok(a), Ok(b)) = (fs::symlink_metadata(dest), fs::metadata(tmp)) else {
+        return false;
+    };
+    if !a.is_file() || a.len() != b.len() {
+        return false;
+    }
+    if let (Some(t), Ok(have)) = (mtime, a.modified()) {
+        let d = match have.duration_since(t) {
+            Ok(d) => d,
+            Err(e) => e.duration(),
+        };
+        if d > Duration::from_secs(2) {
+            return false;
+        }
+    }
+    same_contents(dest, tmp).unwrap_or(false)
+}
+
+/// "macOS (Apple silicon)" etc. for a release file name.
+fn app_label(name: &str) -> String {
+    let n = name.to_lowercase();
+    let arch = if n.contains("arm64") || n.contains("aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    if n.contains("windows") || n.ends_with(".exe") {
+        format!("Windows ({arch})")
+    } else if n.contains("darwin") || n.contains("macos") {
+        if arch == "arm64" {
+            "macOS (Apple silicon)".into()
+        } else {
+            "macOS (Intel)".into()
+        }
+    } else if n.contains("linux") {
+        format!("Linux ({arch})")
+    } else {
+        "this computer's build".into()
+    }
+}
+
+/// Release file names that "Get usb4xfer" may offer from a `dist` folder.
+const APP_NAMES: &[&str] = &[
+    "usb4xfer-darwin-arm64",
+    "usb4xfer-darwin-amd64",
+    "usb4xfer-windows-amd64.exe",
+    "usb4xfer-windows-arm64.exe",
+    "usb4xfer-linux-amd64",
+    "usb4xfer-linux-arm64",
+];
+
+/// The release name of this build, e.g. `usb4xfer-windows-amd64.exe`.
+pub fn own_app_name() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        o => o,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        a => a,
+    };
+    format!(
+        "usb4xfer-{os}-{arch}{}",
+        if cfg!(windows) { ".exe" } else { "" }
+    )
+}
+
+/// usb4xfer binaries to offer, as (download name, file): the running
+/// executable under this build's release name, then release builds with
+/// the exact names in [`APP_NAMES`] from a `dist` folder next to or above
+/// it. Nothing else (no backups, no partial files) is ever offered.
+pub fn find_apps(exe: &Path) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    if exe.is_file() {
+        out.push((own_app_name(), exe.to_path_buf()));
+    }
+    let Some(dir) = exe.parent() else {
+        return out;
+    };
+    let mut dirs = vec![dir.to_path_buf(), dir.join("dist")];
+    for up in dir.ancestors().skip(1).take(2) {
+        dirs.push(up.join("dist"));
+    }
+    for name in APP_NAMES {
+        if out.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        if let Some(p) = dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()) {
+            out.push((name.to_string(), p));
+        }
+    }
+    out
+}
+
+/// One HTTP request head.
+pub struct Req {
+    pub method: String,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub keep_alive: bool,
+}
+
+impl Req {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    pub fn q(&self, k: &str) -> Option<&str> {
+        self.query
+            .iter()
+            .find(|(a, _)| a == k)
+            .map(|(_, v)| v.as_str())
+    }
+    pub fn content_length(&self) -> Option<u64> {
+        self.header("content-length")?.trim().parse().ok()
+    }
+    fn cookie(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+            .flat_map(|(_, v)| v.split(';'))
+            .filter_map(|c| c.trim().split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v)
+    }
+}
+
+/// Read one request head; `Ok(None)` when the client closed the connection.
+pub fn read_request(r: &mut impl BufRead) -> io::Result<Option<Req>> {
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let mut lines = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let mut line = Vec::new();
+        let n = r.by_ref().take(16 << 10).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            if lines.is_empty() {
+                return Ok(None);
+            }
+            return Err(bad("truncated request"));
+        }
+        total += n;
+        if total > 64 << 10 || lines.len() > 200 {
+            return Err(bad("request head too large"));
+        }
+        let s = String::from_utf8_lossy(&line)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if s.is_empty() {
+            if lines.is_empty() {
+                continue; // stray CRLF between requests
+            }
+            break;
+        }
+        lines.push(s);
+    }
+    let mut it = lines[0].split_whitespace();
+    let (Some(method), Some(target), Some(ver)) = (it.next(), it.next(), it.next()) else {
+        return Err(bad("bad request line"));
+    };
+    let headers: Vec<(String, String)> = lines[1..]
+        .iter()
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    let (path, qs) = target.split_once('?').unwrap_or((target, ""));
+    let query = qs
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            Some((pct_decode(k, true)?, pct_decode(v, true)?))
+        })
+        .collect();
+    let conn = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("connection"))
+        .map(|(_, v)| v.to_lowercase())
+        .unwrap_or_default();
+    let keep_alive = if ver == "HTTP/1.0" {
+        conn.contains("keep-alive")
+    } else {
+        !conn.contains("close")
+    };
+    Ok(Some(Req {
+        method: method.to_string(),
+        path: path.to_string(),
+        query,
+        headers,
+        keep_alive,
+    }))
+}
+
+pub fn reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        206 => "Partial Content",
+        303 => "See Other",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable",
+        500 => "Internal Server Error",
+        507 => "Insufficient Storage",
+        _ => "Error",
+    }
+}
+
+/// Per-request state for writing the response.
+struct Ctx<'a> {
+    peer: &'a str,
+    set_cookie: Option<String>,
+    head_only: bool,
+    keep: bool,
+    /// Our address on this connection (which interface the browser used).
+    local: Option<IpAddr>,
+}
+
+/// One entry of a folder listing.
+struct Item {
+    name: String,
+    dir: bool,
+    size: u64,
+    mtime: u64,
+    files: u64,
+    /// Folder size is a lower bound (the size budget ran out).
+    partial: bool,
+}
+
+fn tree_size(dir: &Path, budget: &mut usize) -> (u64, u64, bool) {
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if *budget == 0 {
+                return (bytes, files, true);
+            }
+            *budget -= 1;
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                stack.push(e.path());
+            } else if t.is_file() && !hidden(&e.file_name().to_string_lossy()) {
+                files += 1;
+                bytes += e.metadata().map_or(0, |m| m.len());
+            }
+        }
+    }
+    (bytes, files, false)
+}
+
+fn item(path: &Path, name: String, budget: &mut usize) -> Option<Item> {
+    let md = fs::symlink_metadata(path).ok()?;
+    let mtime = unix_secs(md.modified());
+    if md.is_dir() {
+        let (size, files, partial) = tree_size(path, budget);
+        Some(Item {
+            name,
+            dir: true,
+            size,
+            mtime,
+            files,
+            partial,
+        })
+    } else if md.is_file() {
+        Some(Item {
+            name,
+            dir: false,
+            size: md.len(),
+            mtime,
+            files: 1,
+            partial: false,
+        })
+    } else {
+        None // symlinks, devices, sockets
+    }
+}
+
+fn dir_items(dir: &Path) -> Vec<Item> {
+    let mut budget = SIZE_BUDGET;
+    let mut v: Vec<Item> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    if hidden(&name) || name == ".DS_Store" {
+                        return None;
+                    }
+                    item(&e.path(), name, &mut budget)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by(|a, b| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    v
+}
+
+/// Archive entries for `path` (a file or a folder, recursively) under
+/// `prefix`. Symlinks and our partial files are left out.
+fn zip_entries(path: &Path, prefix: &str, out: &mut Vec<ZipEntry>) -> io::Result<()> {
+    let md = fs::symlink_metadata(path)?;
+    let mtime = unix_secs(md.modified());
+    if md.is_file() {
+        out.push(ZipEntry {
+            name: prefix.to_string(),
+            path: Some(path.to_path_buf()),
+            size: md.len(),
+            mtime,
+        });
+    } else if md.is_dir() {
+        out.push(ZipEntry {
+            name: format!("{prefix}/"),
+            path: None,
+            size: 0,
+            mtime,
+        });
+        let mut kids: Vec<(String, PathBuf)> = fs::read_dir(path)?
+            .flatten()
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .filter(|(n, _)| !hidden(n) && n != ".DS_Store")
+            .collect();
+        kids.sort();
+        for (n, p) in kids {
+            zip_entries(&p, &format!("{prefix}/{n}"), out)?;
+        }
+    }
+    Ok(())
+}
+
+struct Counting<'a, W: Write> {
+    w: W,
+    n: &'a AtomicU64,
+}
+
+impl<W: Write> Write for Counting<'_, W> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let k = self.w.write(b)?;
+        self.n.fetch_add(k as u64, Ordering::Relaxed);
+        Ok(k)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.w.flush()
+    }
+}
+
+/// Removes a transfer from the active list when it ends, however it ends.
+struct Tracked<'a> {
+    srv: &'a WebServer,
+    x: Arc<Xfer>,
+}
+
+impl Drop for Tracked<'_> {
+    fn drop(&mut self) {
+        self.srv
+            .xfers
+            .lock()
+            .unwrap()
+            .retain(|o| !Arc::ptr_eq(o, &self.x));
+    }
+}
+
+impl WebServer {
+    pub fn new(cfg: WebConfig) -> io::Result<Arc<WebServer>> {
+        let mut roots: Vec<Root> = Vec::new();
+        for p in &cfg.roots {
+            let path = fs::canonicalize(p)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
+            let md = fs::metadata(&path)?;
+            let base = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "files".into());
+            let mut name = base.clone();
+            let mut i = 2;
+            while roots.iter().any(|r| r.name.eq_ignore_ascii_case(&name)) {
+                name = format!("{base} ({i})");
+                i += 1;
+            }
+            roots.push(Root {
+                name,
+                path,
+                dir: md.is_dir(),
+            });
+        }
+        let upload_dir = match cfg.upload_dir {
+            Some(d) => {
+                fs::create_dir_all(&d)?;
+                Some(fs::canonicalize(&d)?)
+            }
+            None => None,
+        };
+        let token: String = random_bytes::<16>()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Ok(Arc::new(WebServer {
+            roots,
+            upload_dir,
+            key: cfg.key,
+            token,
+            cookie: "usb4xfer_session".into(),
+            apps: cfg.apps.clone(),
+            from_app: cfg.from_app,
+            log: cfg.log,
+            host: hostname(),
+            xfers: Mutex::default(),
+            rename_lock: Mutex::default(),
+            bad_keys: AtomicU32::new(0),
+            on_exist: cfg.on_exist,
+            batches: Mutex::default(),
+            chunked: Mutex::default(),
+            ifaces: Mutex::default(),
+            speeds: Mutex::default(),
+        }))
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn upload_dir(&self) -> Option<&Path> {
+        self.upload_dir.as_deref()
+    }
+
+    /// Transfers in flight.
+    pub fn active(&self) -> Vec<Arc<Xfer>> {
+        self.xfers.lock().unwrap().clone()
+    }
+
+    fn log(&self, s: String) {
+        (self.log)(s)
+    }
+
+    /// Accept connections until the listener fails.
+    pub fn serve(self: &Arc<Self>, ln: TcpListener) -> io::Result<()> {
+        for c in ln.incoming() {
+            match c {
+                Ok(c) => {
+                    let me = Arc::clone(self);
+                    std::thread::spawn(move || me.handle_conn(c));
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::Interrupted
+                        || e.kind() == io::ErrorKind::ConnectionAborted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Serve one connection (requests until it closes).
+    pub fn handle_conn(self: Arc<Self>, s: TcpStream) {
+        let peer = s
+            .peer_addr()
+            .map(|a| a.ip().to_string())
+            .unwrap_or_default();
+        tune_stream(&s);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(300)));
+        let _ = s.set_write_timeout(Some(Duration::from_secs(300)));
+        let local = s.local_addr().ok().map(|a| a.ip());
+        let Ok(mut w) = s.try_clone() else { return };
+        let mut r = BufReader::with_capacity(256 << 10, s);
+        loop {
+            let req = match read_request(&mut r) {
+                Ok(Some(q)) => q,
+                _ => return,
+            };
+            match self.handle(&req, &mut r, &mut w, &peer, local) {
+                Ok(true) if req.keep_alive => {}
+                _ => return,
+            }
+        }
+    }
+
+    fn authed(&self, req: &Req) -> bool {
+        req.cookie(&self.cookie)
+            .is_some_and(|c| key_matches(c, &self.token))
+    }
+
+    /// Handle one request; `Ok(true)` if the connection can serve another.
+    fn handle(
+        &self,
+        req: &Req,
+        r: &mut BufReader<TcpStream>,
+        w: &mut TcpStream,
+        peer: &str,
+        local: Option<IpAddr>,
+    ) -> io::Result<bool> {
+        let segs: Option<Vec<String>> = req
+            .path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| pct_decode(s, false))
+            .collect();
+        let mut ctx = Ctx {
+            peer,
+            set_cookie: None,
+            head_only: req.method == "HEAD",
+            keep: true,
+            local,
+        };
+        // Any request body we do not read would be taken as the next
+        // request, so close instead.
+        if !matches!(req.method.as_str(), "PUT" | "POST") && req.content_length().unwrap_or(0) > 0 {
+            ctx.keep = false;
+        }
+        let Some(segs) = segs else {
+            return self.text(w, &ctx, 400, "bad path");
+        };
+        let first = segs.first().map(String::as_str).unwrap_or("");
+        if first == "favicon.ico" {
+            return self.respond(w, &ctx, 204, "text/plain", b"", &[]);
+        }
+        let page = matches!(first, "" | "b");
+        if !self.authed(req) {
+            match req.q("k") {
+                Some(k) if key_matches(k, &self.key) => {
+                    self.log(format!("browser at {peer} entered the key"));
+                    ctx.set_cookie = Some(format!(
+                        "{}={}; Path=/; HttpOnly; SameSite=Strict",
+                        self.cookie, self.token
+                    ));
+                    if page && req.method == "GET" {
+                        // Drop ?k= from the address bar and history.
+                        let loc = if req.path.is_empty() { "/" } else { &req.path };
+                        return self.respond(
+                            w,
+                            &ctx,
+                            303,
+                            "text/plain",
+                            b"",
+                            &[("Location", loc.to_string())],
+                        );
+                    }
+                }
+                Some(_) => {
+                    let n = self.bad_keys.fetch_add(1, Ordering::Relaxed) + 1;
+                    self.log(format!("wrong key from {peer} ({n} so far)"));
+                    // Slow down guessing; with 31^6 keys this is plenty.
+                    std::thread::sleep(Duration::from_secs(1));
+                    ctx.keep = false;
+                    return self.key_page(w, &ctx, true);
+                }
+                None => return self.key_page(w, &ctx, false),
+            }
+        }
+        // State-changing requests must come from this page: a browser
+        // always sends Origin on them, and it must name the host it asked.
+        if matches!(req.method.as_str(), "PUT" | "POST") && !same_origin(req) {
+            self.log(format!("refused a cross-site {} from {peer}", req.method));
+            ctx.keep = false;
+            return self.text(w, &ctx, 403, "cross-site request refused");
+        }
+        match (req.method.as_str(), first) {
+            ("GET" | "HEAD", "") => self.listing(w, &ctx, None),
+            ("GET" | "HEAD", "b") => self.listing(w, &ctx, Some(&segs[1..])),
+            ("GET" | "HEAD", "f") => match self.resolve(&segs[1..]) {
+                Ok((p, name)) if p.is_file() => self.send_file(req, w, &ctx, &p, &name, None),
+                _ => self.text(w, &ctx, 404, "not found"),
+            },
+            ("GET" | "HEAD", "v") => match self.resolve(&segs[1..]) {
+                Ok((p, name)) if p.is_file() => match preview_type(&name) {
+                    Some(t) => self.send_file(req, w, &ctx, &p, &name, Some(t)),
+                    None => self.text(w, &ctx, 415, "no preview for this type"),
+                },
+                _ => self.text(w, &ctx, 404, "not found"),
+            },
+            ("GET" | "HEAD", "api") => match segs.get(1).map(String::as_str) {
+                Some("ls") => {
+                    let rest = &segs[2..];
+                    self.api_ls(w, &ctx, (!rest.is_empty()).then_some(rest))
+                }
+                Some("upload") => self.upload_status(req, w, &ctx),
+                _ => self.text(w, &ctx, 404, "not found"),
+            },
+            ("GET" | "HEAD", "qr.svg") => self.qr(req, w, &ctx),
+            ("POST", "zip") => self.zip_selection(req, r, w, &mut ctx),
+            ("GET" | "HEAD", "z") => self.send_zip(w, &ctx, Some(&segs[1..])),
+            ("GET" | "HEAD", "all.zip") => self.send_zip(w, &ctx, None),
+            ("GET" | "HEAD", "get") => {
+                let want = segs.get(1).map(String::as_str).unwrap_or("");
+                match self.apps.iter().find(|(n, _)| n == want) {
+                    Some((n, p)) => self.send_file(req, w, &ctx, &p.clone(), &n.clone(), None),
+                    None => self.text(w, &ctx, 404, "not found"),
+                }
+            }
+            ("PUT", "upload") => self.upload(req, r, w, &mut ctx),
+            _ => {
+                ctx.keep = !matches!(req.method.as_str(), "PUT" | "POST") && ctx.keep;
+                self.text(w, &ctx, 405, "method not allowed")
+            }
+        }
+    }
+
+    fn write_head(
+        &self,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        code: u16,
+        ctype: &str,
+        len: u64,
+        extra: &[(&str, String)],
+    ) -> io::Result<()> {
+        let mut h = format!(
+            "HTTP/1.1 {code} {}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\n\
+             X-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n\
+             Server: usb4xfer\r\nConnection: {}\r\n",
+            reason(code),
+            if ctx.keep { "keep-alive" } else { "close" }
+        );
+        if ctype.starts_with("text/html") {
+            h.push_str("Cache-Control: no-store\r\nX-Frame-Options: DENY\r\n");
+        }
+        if let Some(c) = &ctx.set_cookie {
+            h.push_str(&format!("Set-Cookie: {c}\r\n"));
+        }
+        for (k, v) in extra {
+            h.push_str(&format!("{k}: {v}\r\n"));
+        }
+        h.push_str("\r\n");
+        w.write_all(h.as_bytes())
+    }
+
+    fn respond(
+        &self,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        code: u16,
+        ctype: &str,
+        body: &[u8],
+        extra: &[(&str, String)],
+    ) -> io::Result<bool> {
+        self.write_head(w, ctx, code, ctype, body.len() as u64, extra)?;
+        if !ctx.head_only {
+            w.write_all(body)?;
+        }
+        w.flush()?;
+        Ok(ctx.keep)
+    }
+
+    fn text(&self, w: &mut TcpStream, ctx: &Ctx, code: u16, msg: &str) -> io::Result<bool> {
+        self.respond(
+            w,
+            ctx,
+            code,
+            "text/plain; charset=utf-8",
+            format!("{msg}\n").as_bytes(),
+            &[],
+        )
+    }
+
+    /// Resolve `[root, rel...]` to a path inside a shared root, refusing
+    /// unsafe components, symlinks and our partial files.
+    fn resolve(&self, segs: &[String]) -> Result<(PathBuf, String), ()> {
+        let (rootname, rest) = segs.split_first().ok_or(())?;
+        let root = self.roots.iter().find(|r| &r.name == rootname).ok_or(())?;
+        if rest.is_empty() {
+            return Ok((root.path.clone(), root.name.clone()));
+        }
+        let rel = rest.join("/");
+        sanitize_rel(&rel, cfg!(windows)).map_err(|_| ())?;
+        if !root.dir {
+            return Err(());
+        }
+        let mut p = root.path.clone();
+        for c in rest {
+            if hidden(c) {
+                return Err(());
+            }
+            p.push(c);
+            let md = fs::symlink_metadata(&p).map_err(|_| ())?;
+            if md.file_type().is_symlink() {
+                return Err(());
+            }
+        }
+        Ok((p, rest.last().cloned().unwrap_or_default()))
+    }
+
+    fn send_file(
+        &self,
+        req: &Req,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        path: &Path,
+        name: &str,
+        inline: Option<Preview>,
+    ) -> io::Result<bool> {
+        let mut f = match File::open(path) {
+            Ok(f) => f,
+            Err(_) => return self.text(w, ctx, 404, "not found"),
+        };
+        let md = f.metadata()?;
+        let size = md.len();
+        let mtime = unix_secs(md.modified());
+        let mnanos = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        let etag = format!("\"{size:x}-{mnanos:x}\"");
+        let lm = http_date(mtime);
+        let range = match req.header("if-range") {
+            Some(v) if v.trim() != etag && v.trim() != lm => Range::Full,
+            _ => parse_range(req.header("range"), size),
+        };
+        let mut extra = vec![
+            ("Accept-Ranges", "bytes".to_string()),
+            ("ETag", etag),
+            ("Last-Modified", lm),
+        ];
+        let ctype = match inline {
+            None => {
+                extra.push(("Content-Disposition", content_disposition(name)));
+                "application/octet-stream"
+            }
+            Some(pv) => {
+                extra.push((
+                    "Content-Disposition",
+                    content_disposition(name).replacen("attachment", "inline", 1),
+                ));
+                extra.push(("Cache-Control", "private, max-age=300".into()));
+                if pv.sandbox {
+                    // Shown in the browser, so never as an active document.
+                    extra.push((
+                        "Content-Security-Policy",
+                        "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; \
+                         style-src 'unsafe-inline'"
+                            .into(),
+                    ));
+                }
+                pv.ctype
+            }
+        };
+        let (code, first, len) = match range {
+            Range::Unsatisfiable => {
+                extra.push(("Content-Range", format!("bytes */{size}")));
+                return self.respond(w, ctx, 416, "text/plain", b"", &extra);
+            }
+            Range::Full => (200, 0, size),
+            Range::Part(a, b) => {
+                extra.push(("Content-Range", format!("bytes {a}-{b}/{size}")));
+                (206, a, b - a + 1)
+            }
+        };
+        self.write_head(w, ctx, code, ctype, len, &extra)?;
+        if ctx.head_only {
+            w.flush()?;
+            return Ok(ctx.keep);
+        }
+        f.seek(SeekFrom::Start(first))?;
+        if inline.is_some() {
+            // Previews and thumbnails: not shown as transfers.
+            let mut rd = f.take(len);
+            let n = io::copy(&mut rd, w)?;
+            if n != len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "file shrank while being sent",
+                ));
+            }
+            w.flush()?;
+            return Ok(ctx.keep);
+        }
+        let label = if code == 206 {
+            format!("{name} [bytes {first}-{}]", first + len - 1)
+        } else {
+            name.to_string()
+        };
+        let t = self.track(label, ctx.peer, false, len);
+        let mut buf = vec![0u8; IO_BUF];
+        let mut left = len;
+        let r = (|| -> io::Result<()> {
+            while left > 0 {
+                let want = left.min(IO_BUF as u64) as usize;
+                let n = f.read(&mut buf[..want])?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "file shrank while being sent",
+                    ));
+                }
+                w.write_all(&buf[..n])?;
+                t.x.done.fetch_add(n as u64, Ordering::Relaxed);
+                left -= n as u64;
+            }
+            w.flush()
+        })();
+        self.finish(&t.x, &r);
+        r.map(|_| ctx.keep)
+    }
+
+    fn track(&self, name: String, peer: &str, upload: bool, total: u64) -> Tracked<'_> {
+        let x = Arc::new(Xfer {
+            name,
+            peer: peer.to_string(),
+            upload,
+            total,
+            done: AtomicU64::new(0),
+            start: Instant::now(),
+        });
+        self.xfers.lock().unwrap().push(x.clone());
+        Tracked { srv: self, x }
+    }
+
+    fn finish<T>(&self, x: &Xfer, r: &io::Result<T>) {
+        let secs = x.start.elapsed().as_secs_f64();
+        let done = x.done.load(Ordering::Relaxed);
+        let (arrow, dir) = if x.upload {
+            ("\u{2191}", "from")
+        } else {
+            ("\u{2193}", "to")
+        };
+        if r.is_ok() && done >= 32 << 20 {
+            self.speeds
+                .lock()
+                .unwrap()
+                .insert(x.peer.clone(), gbps(done, secs));
+        }
+        match r {
+            Ok(_) => self.log(format!(
+                "{arrow} {} ({}) {dir} {} in {secs:.2}s: {:.2} Gb/s ({:.0} MB/s)",
+                x.name,
+                human_bytes(x.total),
+                x.peer,
+                gbps(done, secs),
+                done as f64 / secs.max(1e-9) / 1e6
+            )),
+            Err(e) => self.log(format!(
+                "{arrow} {} {dir} {} stopped after {} of {}: {e}",
+                x.name,
+                x.peer,
+                human_bytes(done),
+                human_bytes(x.total)
+            )),
+        }
+    }
+
+    fn send_zip(&self, w: &mut TcpStream, ctx: &Ctx, segs: Option<&[String]>) -> io::Result<bool> {
+        let mut entries = Vec::new();
+        let zip_name;
+        let built = match segs {
+            Some(s) => match self.resolve(s) {
+                Ok((p, name)) => {
+                    zip_name = format!("{name}.zip");
+                    zip_entries(&p, &name, &mut entries)
+                }
+                Err(()) => return self.text(w, ctx, 404, "not found"),
+            },
+            None => {
+                zip_name = format!("{}-usb4xfer.zip", self.host);
+                self.roots
+                    .iter()
+                    .try_for_each(|r| zip_entries(&r.path, &r.name, &mut entries))
+            }
+        };
+        if let Err(e) = built {
+            return self.text(w, ctx, 500, &format!("cannot read folder: {e}"));
+        }
+        self.stream_zip(w, ctx, &entries, &zip_name)
+    }
+
+    fn stream_zip(
+        &self,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        entries: &[ZipEntry],
+        zip_name: &str,
+    ) -> io::Result<bool> {
+        let len = zip_len(entries);
+        let extra = [("Content-Disposition", content_disposition(zip_name))];
+        self.write_head(w, ctx, 200, "application/zip", len, &extra)?;
+        if ctx.head_only {
+            w.flush()?;
+            return Ok(ctx.keep);
+        }
+        let files = entries.iter().filter(|e| e.path.is_some()).count();
+        let t = self.track(format!("{zip_name} ({files} files)"), ctx.peer, false, len);
+        let r = {
+            let mut out = BufWriter::with_capacity(
+                IO_BUF,
+                Counting {
+                    w: &mut *w,
+                    n: &t.x.done,
+                },
+            );
+            write_zip(entries, &mut out)
+        };
+        self.finish(&t.x, &r);
+        // A failed zip cannot be continued on this connection.
+        r.map(|_| ctx.keep)
+    }
+
+    /// `PUT /upload?path=REL[&batch=B][&mtime=MS]`: the body is the file.
+    /// With `Content-Range: bytes A-B/TOTAL` and `&id=ID` it is one chunk of
+    /// a resumable upload: chunks go to `NAME.usb4xfer-part-ID` (kept if the
+    /// connection drops; `GET /api/upload` says how much is there) and the
+    /// last one moves the file into place.
+    fn upload(
+        &self,
+        req: &Req,
+        r: &mut BufReader<TcpStream>,
+        w: &mut TcpStream,
+        ctx: &mut Ctx,
+    ) -> io::Result<bool> {
+        // Until the body has been read, an error reply must close.
+        ctx.keep = false;
+        let Some(dir) = &self.upload_dir else {
+            return self.text(w, ctx, 403, "uploads are turned off (--no-upload)");
+        };
+        let Some(len) = req.content_length() else {
+            return self.text(w, ctx, 411, "Content-Length required");
+        };
+        let chunk = match req.header("content-range") {
+            None => None,
+            Some(h) => match (parse_content_range(h), req.q("id").filter(|i| valid_id(i))) {
+                (Some((a, b, total)), Some(id)) if b - a + 1 == len => Some((a, b, total, id)),
+                _ => return self.text(w, ctx, 400, "bad Content-Range or id"),
+            },
+        };
+        let (rel_in, dest) = match self.upload_dest(dir, req, true) {
+            Ok(x) => x,
+            Err((code, msg)) => return self.text(w, ctx, code, &msg),
+        };
+        let rel = rel_in.mapped.as_str();
+        let need = chunk.map_or(len, |(a, _, total, _)| total - a);
+        if let Some(free) = free_space(dir) {
+            if need > free {
+                return self.text(
+                    w,
+                    ctx,
+                    507,
+                    &format!(
+                        "not enough space: {} needed, {} free",
+                        human_bytes(need),
+                        human_bytes(free)
+                    ),
+                );
+            }
+        }
+        let parent = dest.parent().unwrap_or(dir).to_path_buf();
+        if let Err(e) = fs::create_dir_all(&parent) {
+            return self.text(w, ctx, 500, &format!("cannot create folder: {e}"));
+        }
+        let fname = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (tmp, file) = match chunk {
+            Some((a, _, _, id)) => {
+                let tmp = parent.join(format!("{fname}.usb4xfer-part-{id}"));
+                let f = match fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&tmp)
+                {
+                    Ok(f) => f,
+                    Err(e) => return self.text(w, ctx, 500, &format!("cannot create file: {e}")),
+                };
+                let have = f.metadata()?.len();
+                if a > have {
+                    // A chunk is missing: the browser asks where to resume.
+                    let body = serde_json::json!({ "have": have }).to_string();
+                    return self.respond(w, ctx, 409, "application/json", body.as_bytes(), &[]);
+                }
+                let mut f = f;
+                f.set_len(a)?;
+                f.seek(SeekFrom::Start(a))?;
+                let mut c = self.chunked.lock().unwrap();
+                c.retain(|_, t| t.elapsed() < Duration::from_secs(48 * 3600));
+                c.entry(id.to_string()).or_insert_with(Instant::now);
+                (tmp, f)
+            }
+            None => {
+                let suffix: String = random_bytes::<6>()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let tmp = parent.join(format!("{fname}.usb4xfer-part-{suffix}"));
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)
+                {
+                    Ok(f) => (tmp, f),
+                    Err(e) => return self.text(w, ctx, 500, &format!("cannot create file: {e}")),
+                }
+            }
+        };
+        if req
+            .header("expect")
+            .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+        {
+            w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
+        let total = chunk.map_or(len, |c| c.2);
+        let t = self.track(rel.to_string(), ctx.peer, true, total);
+        if let Some((a, ..)) = chunk {
+            t.x.done.store(a, Ordering::Relaxed);
+        }
+        let last = chunk.is_none_or(|(_, b, total, _)| b + 1 == total);
+        let res = (|| -> io::Result<Option<(PathBuf, bool)>> {
+            let mut out = BufWriter::with_capacity(4 << 20, file);
+            let mut buf = vec![0u8; IO_BUF];
+            let mut left = len;
+            while left > 0 {
+                let want = left.min(IO_BUF as u64) as usize;
+                let n = r.read(&mut buf[..want])?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "browser stopped sending",
+                    ));
+                }
+                out.write_all(&buf[..n])?;
+                t.x.done.fetch_add(n as u64, Ordering::Relaxed);
+                left -= n as u64;
+            }
+            let f = out.into_inner().map_err(|e| e.into_error())?;
+            if !last {
+                return Ok(None);
+            }
+            if f.metadata()?.len() != total {
+                return Err(io::Error::other("the file is incomplete"));
+            }
+            let mtime = req
+                .q("mtime")
+                .and_then(|m| m.parse::<u64>().ok())
+                .map(|ms| UNIX_EPOCH + Duration::from_millis(ms));
+            if let Some(t) = mtime {
+                let _ = f.set_modified(t);
+            }
+            drop(f);
+            let _g = self.rename_lock.lock().unwrap();
+            let fin = match self.on_exist {
+                OnExist::Overwrite => dest.clone(),
+                OnExist::Skip if same_file(&dest, &tmp, mtime) => {
+                    fs::remove_file(&tmp)?;
+                    return Ok(Some((dest.clone(), true)));
+                }
+                _ => unique_path(&dest, &HashSet::new()),
+            };
+            fs::rename(&tmp, &fin)?;
+            Ok(Some((fin, false)))
+        })();
+        let started = match chunk {
+            Some((.., id)) if last || res.is_err() => {
+                let s = self.chunked.lock().unwrap().get(id).copied();
+                if last {
+                    self.chunked.lock().unwrap().remove(id);
+                }
+                s
+            }
+            _ => None,
+        };
+        match &res {
+            Ok(None) => {}
+            // A chunked upload is logged once, for the whole file.
+            Ok(Some(_)) if chunk.is_some() => {
+                let secs = started.map_or(0.0, |s| s.elapsed().as_secs_f64());
+                self.log(format!(
+                    "\u{2191} {rel} ({}) from {} in {secs:.2}s: {:.2} Gb/s (resumable upload)",
+                    human_bytes(total),
+                    ctx.peer,
+                    gbps(total, secs),
+                ));
+            }
+            _ => self.finish(&t.x, &res),
+        }
+        match res {
+            Ok(None) => {
+                ctx.keep = true;
+                let have = chunk.map_or(len, |c| c.1 + 1);
+                let body = serde_json::json!({ "have": have }).to_string();
+                self.respond(w, ctx, 200, "application/json", body.as_bytes(), &[])
+            }
+            Ok(Some((fin, unchanged))) => {
+                let saved = fin
+                    .strip_prefix(dir)
+                    .map(|p| {
+                        p.components()
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_else(|_| rel.to_string());
+                if unchanged {
+                    self.log(format!(
+                        "  {saved} was already here, identical: left as it was"
+                    ));
+                } else if saved != rel_in.asked {
+                    self.log(format!(
+                        "  saved as {saved} ({} already exists)",
+                        rel_in.asked
+                    ));
+                }
+                ctx.keep = true;
+                let body = serde_json::json!({
+                    "saved": saved,
+                    "bytes": total,
+                    "unchanged": unchanged,
+                    "renamed": !unchanged && saved != rel_in.asked,
+                })
+                .to_string();
+                self.respond(w, ctx, 201, "application/json", body.as_bytes(), &[])
+            }
+            Err(e) => {
+                // A plain upload is gone; a chunked one is kept to resume.
+                if chunk.is_none() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                // The body was not fully read; reply if we can, then close.
+                let _ = self.text(w, ctx, 500, &format!("upload failed: {e}"));
+                Ok(false)
+            }
+        }
+    }
+
+    /// Check an upload's `path` (and `batch`, `into`) and return where it
+    /// goes.
+    /// `claim` creates the batch's top folder if needed (status queries
+    /// only look).
+    fn upload_dest(
+        &self,
+        dir: &Path,
+        req: &Req,
+        claim: bool,
+    ) -> Result<(UpRel, PathBuf), (u16, String)> {
+        let rel_in = req.q("path").unwrap_or("");
+        match safe_join(dir, rel_in) {
+            Ok(_) if !rel_in.split('/').any(hidden) => {}
+            Ok(_) => return Err((400, "reserved name".into())),
+            Err(e) => return Err((400, e)),
+        }
+        // `into`: an existing folder inside the upload folder (the one the
+        // page is showing); `path` is relative to it.
+        let into = req.q("into").unwrap_or("").trim_matches('/');
+        let base = if into.is_empty() {
+            dir.to_path_buf()
+        } else {
+            let mut p = dir.to_path_buf();
+            safe_join(dir, into).map_err(|e| (400, e))?;
+            for c in into.split('/') {
+                if hidden(c) {
+                    return Err((400, "reserved name".into()));
+                }
+                p.push(c);
+                if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                    return Err((404, format!("folder {into} is not there")));
+                }
+            }
+            p
+        };
+        let under = |r: String| {
+            if into.is_empty() {
+                r
+            } else {
+                format!("{into}/{r}")
+            }
+        };
+        // A folder upload that already exists here goes into "name (n)".
+        let mapped = under(if claim {
+            self.batch_folder(&base, req.q("batch"), rel_in)
+                .map_err(|e| (500, format!("cannot create folder: {e}")))?
+        } else {
+            self.batch_lookup(req.q("batch"), rel_in)
+        });
+        let rel_in = under(rel_in.to_string());
+        let rel_in = rel_in.as_str();
+        let dest = safe_join(dir, &mapped).map_err(|e| (400, e))?;
+        // Do not follow a symlink inside the upload folder out of it.
+        let mut p = dir.to_path_buf();
+        let parts: Vec<&str> = mapped.split('/').collect();
+        for c in &parts[..parts.len() - 1] {
+            p.push(c);
+            if let Ok(md) = fs::symlink_metadata(&p) {
+                if !md.is_dir() {
+                    return Err((409, format!("{} is not a folder", p.display())));
+                }
+            }
+        }
+        Ok((
+            UpRel {
+                asked: rel_in.to_string(),
+                mapped,
+            },
+            dest,
+        ))
+    }
+
+    /// `GET /api/upload?path=REL&batch=B&id=ID`: bytes of a resumable
+    /// upload already here, as `{"have": N}`.
+    fn upload_status(&self, req: &Req, w: &mut TcpStream, ctx: &Ctx) -> io::Result<bool> {
+        let Some(dir) = &self.upload_dir else {
+            return self.text(w, ctx, 403, "uploads are turned off (--no-upload)");
+        };
+        let Some(id) = req.q("id").filter(|i| valid_id(i)) else {
+            return self.text(w, ctx, 400, "bad id");
+        };
+        let dest = match self.upload_dest(dir, req, false) {
+            Ok((_, d)) => d,
+            Err((code, msg)) => return self.text(w, ctx, code, &msg),
+        };
+        let fname = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tmp = dest.with_file_name(format!("{fname}.usb4xfer-part-{id}"));
+        let have = fs::symlink_metadata(&tmp)
+            .ok()
+            .filter(|m| m.is_file())
+            .map_or(0, |m| m.len());
+        let body = serde_json::json!({ "have": have }).to_string();
+        self.respond(w, ctx, 200, "application/json", body.as_bytes(), &[])
+    }
+
+    /// The folder name [`Self::batch_folder`] chose for this batch, without
+    /// claiming one.
+    fn batch_lookup(&self, batch: Option<&str>, rel: &str) -> String {
+        let (Some(batch), Some((top, rest))) = (batch, rel.split_once('/')) else {
+            return rel.to_string();
+        };
+        match self
+            .batches
+            .lock()
+            .unwrap()
+            .get(&(batch.to_string(), top.to_string()))
+        {
+            Some((to, _)) => format!("{to}/{rest}"),
+            None => rel.to_string(),
+        }
+    }
+
+    /// With `--on-exist rename`, map the top folder of an upload in `batch`
+    /// (one drop or pick in the browser) to a folder name that was free when
+    /// the batch began, so a folder that is already here is saved as
+    /// "name (1)" instead of merging into it. Single files, uploads without
+    /// a batch, and other modes keep `rel`.
+    fn batch_folder(&self, dir: &Path, batch: Option<&str>, rel: &str) -> io::Result<String> {
+        let Some(batch) = batch.filter(|b| !b.is_empty() && b.len() <= 64) else {
+            return Ok(rel.to_string());
+        };
+        let Some((top, rest)) = rel.split_once('/') else {
+            return Ok(rel.to_string());
+        };
+        if self.on_exist != OnExist::Rename {
+            return Ok(rel.to_string());
+        }
+        let mut b = self.batches.lock().unwrap();
+        b.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(6 * 3600));
+        let key = (batch.to_string(), top.to_string());
+        let to = match b.get(&key) {
+            Some((to, _)) => to.clone(),
+            None => {
+                let to = claim_dir(dir, top)?;
+                if to != top {
+                    self.log(format!(
+                        "  folder {top} already exists: saving this upload as {to}"
+                    ));
+                }
+                b.insert(key, (to.clone(), Instant::now()));
+                to
+            }
+        };
+        Ok(format!("{to}/{rest}"))
+    }
+
+    /// Where the access key is shown, as HTML.
+    fn key_place(&self) -> &'static str {
+        if self.from_app {
+            "in the usb4xfer app window on the other computer (Share via browser)"
+        } else {
+            "in the terminal where <code>usb4xfer web</code> is running"
+        }
+    }
+
+    fn key_page(&self, w: &mut TcpStream, ctx: &Ctx, wrong: bool) -> io::Result<bool> {
+        // Always "/": the request path may be a file (or /upload), where a
+        // key in the query would start a download instead of logging in.
+        let msg = if wrong {
+            "<p class=err role=alert id=kerr>That key is not right. Check it on the other computer.</p>"
+        } else {
+            ""
+        };
+        let invalid = if wrong {
+            " aria-invalid=true aria-describedby=kerr"
+        } else {
+            ""
+        };
+        let body = fill(
+            KEY_HTML,
+            &[
+                ("CSS", CSS),
+                ("ICONS", ICONS),
+                ("HOST", &html_escape(&self.host)),
+                ("PLACE", self.key_place()),
+                ("MSG", msg),
+                ("INVALID", invalid),
+            ],
+        );
+        self.respond(
+            w,
+            ctx,
+            401,
+            "text/html; charset=utf-8",
+            body.as_bytes(),
+            &[],
+        )
+    }
+
+    /// The folder a listing shows: `None` is "/", which is the one shared
+    /// folder itself or the list of shares. Returns (path, items) or `None`
+    /// if it is not a folder we share.
+    fn ls(&self, segs: Option<&[String]>) -> Option<(Vec<String>, Vec<Item>)> {
+        let segs: Vec<String> = match segs {
+            Some(s) => s.to_vec(),
+            None if self.roots.len() == 1 && self.roots[0].dir => {
+                vec![self.roots[0].name.clone()]
+            }
+            None => vec![],
+        };
+        if segs.is_empty() {
+            let mut budget = SIZE_BUDGET;
+            let items = self
+                .roots
+                .iter()
+                .filter_map(|r| item(&r.path, r.name.clone(), &mut budget))
+                .collect();
+            return Some((segs, items));
+        }
+        let (p, _) = self.resolve(&segs).ok()?;
+        if !p.is_dir() {
+            return None;
+        }
+        Some((segs, dir_items(&p)))
+    }
+
+    fn ls_json(&self, ctx: &Ctx, path: &[String], items: &[Item]) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = items
+            .iter()
+            .map(|i| {
+                serde_json::json!({
+                    "n": i.name, "d": i.dir, "s": i.size, "m": i.mtime,
+                    "f": i.files, "p": i.partial,
+                })
+            })
+            .collect();
+        // This folder relative to the upload folder, when it is inside it:
+        // uploads from this page go here.
+        let up = self.upload_dir.as_ref().and_then(|d| {
+            if path.is_empty() {
+                return None;
+            }
+            let (p, _) = self.resolve(path).ok()?;
+            let rel = p.strip_prefix(d).ok()?;
+            let parts: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            Some(parts.join("/"))
+        });
+        serde_json::json!({
+            "path": path,
+            "up": up,
+            "single": self.roots.len() == 1 && self.roots[0].dir,
+            "items": items,
+            "link": self.link(ctx),
+        })
+    }
+
+    /// `GET /api/ls/ROOT/SUB...`: a folder as JSON (the page polls it).
+    fn api_ls(&self, w: &mut TcpStream, ctx: &Ctx, segs: Option<&[String]>) -> io::Result<bool> {
+        let Some((path, items)) = self.ls(segs) else {
+            return self.text(w, ctx, 404, "not found");
+        };
+        let body = self.ls_json(ctx, &path, &items).to_string();
+        self.respond(
+            w,
+            ctx,
+            200,
+            "application/json",
+            body.as_bytes(),
+            &[("Cache-Control", "no-store".into())],
+        )
+    }
+
+    /// Which interface this browser reached us on, and the last speed seen.
+    fn link(&self, ctx: &Ctx) -> serde_json::Value {
+        let gbps = self.speeds.lock().unwrap().get(ctx.peer).copied();
+        let Some(ip) = ctx.local.map(|i| i.to_canonical()) else {
+            return serde_json::json!({ "kind": "unknown", "gbps": gbps });
+        };
+        if ip.is_loopback() {
+            return serde_json::json!({ "kind": "loopback", "ip": ip.to_string(), "gbps": gbps });
+        }
+        let mut g = self.ifaces.lock().unwrap();
+        if g.as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(30))
+        {
+            *g = Some((Instant::now(), crate::netif::list().unwrap_or_default()));
+        }
+        let ifs = &g.as_ref().map(|x| &x.1);
+        let found = ifs.and_then(|v| v.iter().find(|i| i.addrs.iter().any(|a| a.ip == ip)));
+        match found {
+            Some(i) => {
+                use crate::netif::Kind;
+                let kind = match i.kind {
+                    Kind::Thunderbolt => "usb4",
+                    Kind::Possible => "cable",
+                    Kind::Other if i.wifi => "wifi",
+                    Kind::Other => "other",
+                };
+                serde_json::json!({
+                    "kind": kind, "iface": i.name, "desc": i.description,
+                    "ip": ip.to_string(), "gbps": gbps,
+                })
+            }
+            None => serde_json::json!({ "kind": "other", "ip": ip.to_string(), "gbps": gbps }),
+        }
+    }
+
+    /// `GET /qr.svg`: a QR code of this page's address with the key, for
+    /// another device on the same link.
+    fn qr(&self, req: &Req, w: &mut TcpStream, ctx: &Ctx) -> io::Result<bool> {
+        let host = req.header("host").unwrap_or("");
+        if host.is_empty()
+            || host.len() > 100
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".:-[]%_".contains(c))
+        {
+            return self.text(w, ctx, 400, "bad Host");
+        }
+        let svg = qr_svg(&format!("http://{host}/?k={}", self.key));
+        self.respond(
+            w,
+            ctx,
+            200,
+            "image/svg+xml",
+            svg.as_bytes(),
+            &[("Cache-Control", "no-store".into())],
+        )
+    }
+
+    fn listing(&self, w: &mut TcpStream, ctx: &Ctx, segs: Option<&[String]>) -> io::Result<bool> {
+        let Some((path, items)) = self.ls(segs) else {
+            return self.text(w, ctx, 404, "not found");
+        };
+        // Without JavaScript: plain links (the script draws the real list).
+        let href_of = |kind: &str, name: &str| {
+            let mut h = format!("/{kind}");
+            for s in path.iter().map(String::as_str).chain([name]) {
+                h.push('/');
+                h.push_str(&pct_encode(s));
+            }
+            html_escape(&h)
+        };
+        let mut plain = String::new();
+        for it in &items {
+            if it.dir {
+                plain.push_str(&format!(
+                    "<li><a href=\"{}\">{}/</a> ({}) <a href=\"{}\">.zip</a></li>",
+                    href_of("b", &it.name),
+                    html_escape(&it.name),
+                    human_bytes(it.size),
+                    href_of("z", &it.name),
+                ));
+            } else {
+                plain.push_str(&format!(
+                    "<li><a href=\"{}\" download>{}</a> ({})</li>",
+                    href_of("f", &it.name),
+                    html_escape(&it.name),
+                    human_bytes(it.size),
+                ));
+            }
+        }
+        let apps: Vec<serde_json::Value> = self
+            .apps
+            .iter()
+            .map(|(n, p)| {
+                serde_json::json!({
+                    "name": n,
+                    "label": app_label(n),
+                    "size": fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                    "run": app_run(n),
+                })
+            })
+            .collect();
+        let upload = self.upload_dir.as_ref().map(|d| {
+            serde_json::json!({
+                "dir": show_path(d),
+                "onExist": match self.on_exist {
+                    OnExist::Rename => "rename",
+                    OnExist::Skip => "skip",
+                    OnExist::Overwrite => "overwrite",
+                },
+            })
+        });
+        let boot = serde_json::json!({
+            "host": self.host,
+            "key": self.key,
+            "ls": self.ls_json(ctx, &path, &items),
+            "upload": upload,
+            "apps": apps,
+        });
+        // Safe inside <script>: no "<" at all (JSON allows < in strings).
+        let boot = boot.to_string().replace('<', "\\u003c");
+        let title = path
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "shared files".into());
+        let body = fill(
+            SHARE_HTML,
+            &[
+                ("CSS", CSS),
+                ("ICONS", ICONS),
+                ("TITLE", &html_escape(&title)),
+                ("HOST", &html_escape(&self.host)),
+                ("PLAIN", &plain),
+                ("BOOT", &boot),
+                ("JS", JS),
+            ],
+        );
+        self.respond(
+            w,
+            ctx,
+            200,
+            "text/html; charset=utf-8",
+            body.as_bytes(),
+            &[],
+        )
+    }
+
+    /// `POST /zip` with a form of `b=` (the folder, one per path segment)
+    /// and `n=` (selected names in it): one .zip of the selection.
+    fn zip_selection(
+        &self,
+        req: &Req,
+        r: &mut BufReader<TcpStream>,
+        w: &mut TcpStream,
+        ctx: &mut Ctx,
+    ) -> io::Result<bool> {
+        ctx.keep = false;
+        let Some(len) = req.content_length() else {
+            return self.text(w, ctx, 411, "Content-Length required");
+        };
+        if len > FORM_MAX {
+            return self.text(w, ctx, 413, "selection too large");
+        }
+        let mut body = vec![0u8; len as usize];
+        r.read_exact(&mut body)?;
+        ctx.keep = true;
+        let body = String::from_utf8_lossy(&body);
+        let (mut base, mut names) = (Vec::new(), Vec::new());
+        for p in body.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            let Some(v) = pct_decode(v, true) else {
+                return self.text(w, ctx, 400, "bad form");
+            };
+            match k {
+                "b" => base.push(v),
+                "n" => names.push(v),
+                _ => {}
+            }
+        }
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return self.text(w, ctx, 400, "nothing selected");
+        }
+        let mut entries = Vec::new();
+        for n in &names {
+            let mut segs = base.clone();
+            segs.push(n.clone());
+            if n.contains(['/', '\\']) {
+                return self.text(w, ctx, 404, "not found");
+            }
+            let Ok((p, _)) = self.resolve(&segs) else {
+                return self.text(w, ctx, 404, "not found");
+            };
+            if let Err(e) = zip_entries(&p, n, &mut entries) {
+                return self.text(w, ctx, 500, &format!("cannot read {n}: {e}"));
+            }
+        }
+        let zip_name = if names.len() == 1 {
+            format!("{}.zip", names[0])
+        } else {
+            let from = base.last().cloned().unwrap_or_else(|| self.host.clone());
+            format!("{from} ({} items).zip", names.len())
+        };
+        self.stream_zip(w, ctx, &entries, &zip_name)
+    }
+}
+
+/// How a file is shown in the browser (`/v/`).
+#[derive(Clone, Copy)]
+struct Preview {
+    ctype: &'static str,
+    /// Send `Content-Security-Policy: sandbox` (all but PDF, which the
+    /// browser's viewer would refuse to show).
+    sandbox: bool,
+}
+
+const TEXT_EXTS: &[&str] = &[
+    "txt", "md", "markdown", "log", "csv", "tsv", "json", "jsonl", "xml", "yaml", "yml", "toml",
+    "ini", "cfg", "conf", "rs", "py", "js", "mjs", "ts", "tsx", "jsx", "c", "h", "cc", "cpp",
+    "hpp", "go", "java", "kt", "swift", "sh", "bash", "zsh", "ps1", "bat", "cmd", "sql", "html",
+    "htm", "css", "scss", "rb", "php", "lua", "r", "tex", "srt", "vtt", "diff", "patch",
+];
+
+/// Types shown inline; everything else only downloads. Text of any kind
+/// (HTML and SVG included) is sent as `text/plain`, never as a page.
+fn preview_type(name: &str) -> Option<Preview> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let ctype = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "pdf" => {
+            return Some(Preview {
+                ctype: "application/pdf",
+                sandbox: false,
+            })
+        }
+        e if TEXT_EXTS.contains(&e) => "text/plain; charset=utf-8",
+        _ => return None,
+    };
+    Some(Preview {
+        ctype,
+        sandbox: true,
+    })
+}
+
+/// A PUT or POST from this page, not from another site: no cross-site
+/// `Sec-Fetch-Site`, and an `Origin` (if any) naming the host asked for
+/// (or `null` with `Sec-Fetch-Site: same-origin`).
+/// Tools such as curl send neither and still need the key.
+fn same_origin(req: &Req) -> bool {
+    let site = req.header("sec-fetch-site");
+    if let Some(s) = site {
+        if !s.eq_ignore_ascii_case("same-origin") && !s.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    match req.header("origin") {
+        None => true,
+        // Chrome sends "Origin: null" on a form POST from a page with
+        // `Referrer-Policy: no-referrer` (older builds of this page); its
+        // Sec-Fetch-Site still says where the request came from.
+        Some("null") => site.is_some_and(|s| s.eq_ignore_ascii_case("same-origin")),
+        Some(o) => {
+            let host = req.header("host").unwrap_or("");
+            !host.is_empty()
+                && o.strip_prefix("http://")
+                    .is_some_and(|h| h.eq_ignore_ascii_case(host))
+        }
+    }
+}
+
+/// `bytes A-B/TOTAL` (all known, B < TOTAL).
+pub fn parse_content_range(h: &str) -> Option<(u64, u64, u64)> {
+    let s = h.trim().strip_prefix("bytes ")?;
+    let (r, total) = s.split_once('/')?;
+    let (a, b) = r.split_once('-')?;
+    let num = |s: &str| -> Option<u64> {
+        let s = s.trim();
+        if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    };
+    let (a, b, total) = (num(a)?, num(b)?, num(total)?);
+    (a <= b && b < total).then_some((a, b, total))
+}
+
+/// An upload id from the page: 8 to 40 lowercase letters and digits.
+fn valid_id(id: &str) -> bool {
+    (8..=40).contains(&id.len())
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// An upload's path as the browser sent it, and after a batch's folder
+/// renaming.
+struct UpRel {
+    asked: String,
+    mapped: String,
+}
+
+/// A QR code (error correction M) as a small SVG.
+pub fn qr_svg(text: &str) -> String {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let Ok(q) = QrCode::encode_text(text, QrCodeEcc::Medium) else {
+        return String::new();
+    };
+    let border = 2;
+    let size = q.size() + 2 * border;
+    let mut d = String::new();
+    for y in 0..q.size() {
+        for x in 0..q.size() {
+            if q.get_module(x, y) {
+                d.push_str(&format!("M{},{}h1v1h-1z", x + border, y + border));
+            }
+        }
+    }
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" \
+         shape-rendering=\"crispEdges\"><rect width=\"{size}\" height=\"{size}\" fill=\"#fff\"/>\
+         <path d=\"{d}\" fill=\"#000\"/></svg>"
+    )
+}
+
+/// The one line that starts a downloaded binary (it opens the app).
+fn app_run(name: &str) -> String {
+    if name.ends_with(".exe") {
+        format!("cd ~\\Downloads; .\\{name}")
+    } else if name.contains("darwin") {
+        format!("cd ~/Downloads && chmod +x {name} && xattr -c {name} && ./{name}")
+    } else {
+        format!("cd ~/Downloads && chmod +x {name} && ./{name}")
+    }
+}
+
+/// Replace `{{NAME}}` in a template in one pass (values are never
+/// scanned again, so a file named `{{BOOT}}` stays a file name).
+fn fill(tpl: &str, vals: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(tpl.len() + vals.iter().map(|v| v.1.len()).sum::<usize>());
+    let mut rest = tpl;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find("}}").and_then(|j| {
+            vals.iter()
+                .find(|(k, _)| *k == &after[..j])
+                .map(|v| (j, v.1))
+        }) {
+            Some((j, v)) => {
+                out.push_str(v);
+                rest = &after[j + 2..];
+            }
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+const SHARE_HTML: &str = include_str!("web/share.html");
+const KEY_HTML: &str = include_str!("web/key.html");
+const CSS: &str = include_str!("web/share.css");
+const JS: &str = include_str!("web/share.js");
+const ICONS: &str = include_str!("web/icons.svg");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        use Range::*;
+        let p = |h: &str| parse_range(Some(h), 1000);
+        assert_eq!(parse_range(None, 1000), Full);
+        assert_eq!(p("bytes=0-499"), Part(0, 499));
+        assert_eq!(p("bytes=500-"), Part(500, 999));
+        assert_eq!(p("bytes=-200"), Part(800, 999));
+        assert_eq!(p("bytes=-5000"), Part(0, 999));
+        assert_eq!(p("bytes=900-5000"), Part(900, 999));
+        assert_eq!(p("bytes=999-999"), Part(999, 999));
+        assert_eq!(p("bytes = 1-2"), Full); // no space allowed before '='
+        assert_eq!(p("bytes=1000-"), Unsatisfiable);
+        assert_eq!(p("bytes=1000-1001"), Unsatisfiable);
+        assert_eq!(p("bytes=-0"), Unsatisfiable);
+        assert_eq!(p("bytes=5-1"), Full); // invalid: ignored
+        assert_eq!(p("bytes=0-1,5-6"), Full); // multiple: whole file
+        assert_eq!(p("items=0-1"), Full);
+        assert_eq!(p("bytes=a-b"), Full);
+        assert_eq!(p("bytes=+1-2"), Full);
+        assert_eq!(p("bytes=-"), Full);
+        assert_eq!(parse_range(Some("bytes=0-"), 0), Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=-1"), 0), Unsatisfiable);
+    }
+
+    #[test]
+    fn templates_and_ranges() {
+        assert_eq!(
+            fill("<{{A}}|{{B}}|{{C}}|{{", &[("A", "{{B}}"), ("B", "b")]),
+            "<{{B}}|b|{{C}}|{{"
+        );
+        assert_eq!(parse_content_range("bytes 0-9/10"), Some((0, 9, 10)));
+        assert_eq!(parse_content_range("bytes 5-5/6"), Some((5, 5, 6)));
+        assert_eq!(parse_content_range("bytes 0-10/10"), None);
+        assert_eq!(parse_content_range("bytes 3-2/10"), None);
+        assert_eq!(parse_content_range("bytes */10"), None);
+        assert_eq!(parse_content_range("bytes 0-1/*"), None);
+        assert!(valid_id("abcdefgh12") && !valid_id("abc") && !valid_id("abcdefgh1/"));
+        assert!(qr_svg("http://169.254.1.2:46704/?k=k7m2qp").starts_with("<svg"));
+        assert!(preview_type("a.HTML").is_some_and(|p| p.ctype.starts_with("text/plain")));
+        assert!(preview_type("a.svg").is_none() && preview_type("README").is_none());
+    }
+
+    #[test]
+    fn chosen_keys() {
+        assert_eq!(parse_key("Night-Owl 42").as_deref(), Ok("nightowl42"));
+        assert!(parse_key("short").is_err());
+        assert!(parse_key("no/slashes").is_err());
+        assert!(parse_key("x".repeat(21).as_str()).is_err());
+    }
+
+    #[test]
+    fn keys() {
+        for _ in 0..200 {
+            let k = new_key();
+            assert_eq!(k.len(), KEY_LEN);
+            assert!(k.bytes().all(|c| KEY_ALPHABET.contains(&c)), "{k}");
+            assert!(key_matches(&k, &k));
+            assert!(key_matches(&k.to_uppercase(), &k));
+            assert!(key_matches(&format!(" {}-{} ", &k[..3], &k[3..]), &k));
+        }
+        assert!(!key_matches("k7m2qq", "k7m2qp"));
+        assert!(!key_matches("k7m2q", "k7m2qp"));
+        assert!(!key_matches("k7m2qpp", "k7m2qp"));
+        assert!(!key_matches("", "k7m2qp"));
+        assert!(!key_matches("", ""));
+        let ks: HashSet<String> = (0..50).map(|_| new_key()).collect();
+        assert!(ks.len() > 45, "keys should differ");
+    }
+
+    #[test]
+    fn encodings() {
+        assert_eq!(pct_encode("a b/ü.txt"), "a%20b%2F%C3%BC.txt");
+        assert_eq!(
+            pct_decode("a%20b%2F%C3%BC.txt", false).unwrap(),
+            "a b/ü.txt"
+        );
+        assert_eq!(pct_decode("a+b", true).unwrap(), "a b");
+        assert_eq!(pct_decode("a+b", false).unwrap(), "a+b");
+        assert!(pct_decode("%zz", false).is_none());
+        assert!(pct_decode("%C3", false).is_none());
+        assert!(pct_decode("%4", false).is_none());
+        assert_eq!(
+            content_disposition("résumé \"v2\".pdf"),
+            "attachment; filename=\"r_sum_ _v2_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22v2%22.pdf"
+        );
+        assert_eq!(http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(http_date(1_797_417_042), "Wed, 16 Dec 2026 10:30:42 GMT");
+        assert_eq!(
+            html_escape("<a href=\"x\">&'"),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
+        );
+    }
+
+    #[test]
+    fn requests() {
+        let raw = b"\r\nGET /b/My%20Files/x?k=ab+c&z HTTP/1.1\r\nHost: h\r\nCookie: a=1; usb4xfer_session=tok\r\n\r\nPUT /upload HTTP/1.0\r\n\r\n";
+        let mut r = io::BufReader::new(&raw[..]);
+        let q = read_request(&mut r).unwrap().unwrap();
+        assert_eq!(
+            (q.method.as_str(), q.path.as_str()),
+            ("GET", "/b/My%20Files/x")
+        );
+        assert_eq!(q.q("k"), Some("ab c"));
+        assert_eq!(q.q("z"), Some(""));
+        assert_eq!(q.cookie("usb4xfer_session"), Some("tok"));
+        assert_eq!(q.header("HOST"), Some("h"));
+        assert!(q.keep_alive);
+        let q2 = read_request(&mut r).unwrap().unwrap();
+        assert!(!q2.keep_alive);
+        assert!(read_request(&mut r).unwrap().is_none());
+    }
+
+    #[test]
+    fn app_names() {
+        assert_eq!(app_label("usb4xfer-windows-amd64.exe"), "Windows (x64)");
+        assert_eq!(app_label("usb4xfer-darwin-arm64"), "macOS (Apple silicon)");
+        let d = tempfile::TempDir::new().unwrap();
+        let bin = d.path().join("bin");
+        fs::create_dir_all(bin.join("dist")).unwrap();
+        fs::write(bin.join("usb4xfer"), b"x").unwrap();
+        for n in [
+            "usb4xfer-prev-20261216.exe",
+            "usb4xfer-prev-1",
+            "dist/usb4xfer-windows-amd64.exe.usb4xfer-part-1",
+            "dist/usb4xfer-windows-amd64-old.exe",
+            "dist/notes.txt",
+            "dist/usb4xfer-windows-amd64.exe",
+            "dist/usb4xfer-linux-arm64",
+        ] {
+            fs::write(bin.join(n), b"x").unwrap();
+        }
+        let own = own_app_name();
+        // Pretend our own release name is also in dist: the running
+        // executable wins.
+        fs::write(bin.join("dist").join(&own), b"dist copy").unwrap();
+        let apps = find_apps(&bin.join("usb4xfer"));
+        let names: Vec<&str> = apps.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(apps[0], (own.clone(), bin.join("usb4xfer")));
+        assert!(names.contains(&"usb4xfer-windows-amd64.exe"), "{names:?}");
+        assert!(names.contains(&"usb4xfer-linux-arm64"), "{names:?}");
+        assert!(
+            names.iter().all(|n| APP_NAMES.contains(n)),
+            "unexpected names: {names:?}"
+        );
+        let mut uniq = names.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), names.len(), "{names:?}");
+        assert_eq!(
+            app_run("usb4xfer-windows-amd64.exe"),
+            r"cd ~\Downloads; .\usb4xfer-windows-amd64.exe"
+        );
+        assert!(app_run("usb4xfer-darwin-arm64").ends_with("&& ./usb4xfer-darwin-arm64"));
+    }
+}

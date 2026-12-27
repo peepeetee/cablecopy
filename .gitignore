@@ -1,0 +1,5 @@
+/target/
+/dist/
+*.usb4xfer-part-*
+*.tbxfer-part-*
+/logs/

@@ -1,0 +1,171 @@
+# Status
+
+usb4xfer is a working proof of concept (v0.2.0-poc). Everything below was
+measured on one real cable: ASUS GU605CM (Windows 11) ↔ MacBookPro18,2
+(M1 Max), USB4 / Thunderbolt networking, Mac bridge MTU 9000, on
+2026-12-16. Numbers are from the usb4xfer summary line (sender wall time,
+setup included) unless noted.
+
+## Summary
+
+| Direction | Feature | Result |
+|---|---|---|
+| PC → Mac | `bench` plain / `--encrypt` | 24.2–25.1 / 26.5 Gb/s |
+| PC → Mac | `send` 8 GiB plain / `--encrypt` | 21.8–22.5 / 23.4–24.1 Gb/s |
+| PC → Mac | `usb4xfer app` on Windows, 8 GiB by path / dropped (staged) | 18.6 / 21.8 Gb/s |
+| PC → Mac | 2,000 small files (245 MiB) | data 0.16–0.20 s, finished in 0.08–0.09 s |
+| PC → Mac | resume after a cut, 8 GiB | 2.73 GiB reused, 5.27 GiB sent, sha256 match |
+| Mac → PC | `bench --reverse`, plain and encrypted | 10.18 Gb/s (Windows receive cap) |
+| Mac → PC | `send` 8 GiB plain / `--encrypt` | 9.51 / 9.25–9.55 Gb/s |
+| Mac → PC | 2,000 small files, rename | 1.29–1.37 s |
+| Mac → PC | `--on-exist skip`, all 2,000 there | "nothing to send", 0.41 s |
+| Mac loopback | `web` download 8 GiB with curl / 5 GiB folder zip | ~68 / ~18 Gb/s |
+
+Tests: 114 (49 library, 26 app/CLI, 39 integration), run in CI on Linux,
+Windows and macOS.
+
+## What works
+
+- **`usb4xfer app`**: the GUI, a page in the default browser served on
+  127.0.0.1 (random port and token). Peers from discovery (OS, addresses,
+  MTU, key, paired or not), pairing (show or enter a code), send with
+  native file dialogs (osascript / WinForms / zenity or kdialog) or drag and
+  drop into a staging folder, progress, speed, encrypt, on-exist; receive
+  in-process with recent transfers; the doctor checks; Share via browser
+  (web mode, URL and key). `usb4xfer` with no command opens it. Tried on the
+  Mac against the PC over the cable (small2000 1.41 s, 8 GiB encrypted
+  9.3 Gb/s, skip with nothing to send) and on the PC against the Mac (8 GiB
+  18.6 Gb/s by path, 21.8 Gb/s staged).
+- `serve`, `send`, `peers`, `bench`, `bench --reverse`, `doctor`, `setup`,
+  `pair`, `web` on macOS (arm64) and Windows 11 (x64), one binary each, no
+  installer. Linux (x86_64, aarch64; static musl) builds, with interface
+  detection and `setup`; not yet tried on a Linux cable.
+- Automatic discovery on the Thunderbolt link (`--to auto`): IPv6 link-local
+  and IPv4 169.254, never picks our own receiver, pins IPv4 to the Thunderbolt
+  interface.
+- Parallel TCP streams, xxh3 per chunk plus a per-file digest; every run
+  ended with "all files verified".
+- **Pairing over the cable** (6-digit code, SPAKE2). Ed25519 authentication on every
+  connection; receivers accept only paired senders unless `--open`. A running
+  `serve` picks up pairings made in another window (re-reads
+  `peers.json`). A wrong code is covered by tests (unit and over loopback:
+  3 wrong codes close the window); not tried on the cable.
+- **Encryption** (`--encrypt`, AES-256-GCM, 256 KiB records), both
+  directions; a test flips one bit in the reverse stream and the run fails
+  with "decryption failed".
+- **Resume over the cable**: an interrupted 8 GiB PC → Mac send, sent again,
+  reused 2.73 GiB and sent 5.27 GiB; sha256 matched.
+- `--on-exist rename|skip|overwrite` on the receiver (collision rename and
+  skip checked on the cable), and `send --on-exist` to ask for one
+  (receivers take rename/skip; overwrite only if set up for it).
+- `web`: browser mode for a computer without usb4xfer (downloads with ranges,
+  folders as streamed ZIP64, uploads, the usb4xfer binaries to install).
+- `setup`: Windows firewall rules (link-local peers only) and metric fix,
+  one UAC prompt; Mac firewall/bridge/MTU, one password dialog; Linux
+  module/link/MTU through pkexec or sudo, plus printed ufw/firewalld rules.
+  `setup --dry-run` checked on the PC.
+- CI on GitHub Actions: fmt, clippy `-D warnings`, tests on Ubuntu, Windows
+  and macOS; release binaries as artifacts.
+
+## Measured
+
+Clean baseline, 49d7035, PC otherwise idle (the PC runs the commands):
+
+| Direction | Test | Result |
+|---|---|---|
+| PC → Mac | `bench`, plain / `--encrypt` | 24.2–25.1 / 26.5 Gb/s |
+| PC → Mac | 8 GiB file, plain / `--encrypt` | 19.7–22.4 / 24.1 Gb/s |
+| Mac → PC | `bench --reverse`, plain and encrypted | 10.18 Gb/s (Windows receive cap) |
+| PC → Mac | 2,000 small files (245 MiB), Mac log | data 0.16–0.20 s (10.5–13.0 Gb/s), finished in 0.08–0.09 s |
+
+Send size per socket write, PC sending (Mac runs `bench --reverse`, 16 GiB,
+old PC build with `--chunk` as the write size):
+
+| Write size | Gb/s |
+|---|---|
+| 8 MiB (the old plain path) | 22.10, 23.26, 24.85 |
+| 2 MiB | 25.12 |
+| 1 MiB | 25.10, 25.31 |
+| 512 KiB | 25.16 |
+| 256 KiB | 24.89, 25.00 |
+| `--encrypt` (256 KiB records) | 26.61 |
+
+So plain writes now go out 1 MiB at a time (chunks stay 8 MiB). This
+accounts for most of "encrypted is faster than plain"; the last ~1.3 Gb/s
+is not explained yet (encrypted sends one contiguous buffer per record,
+plain a header + payload `writev`). Mac → PC is capped at ~10.2 Gb/s by the
+Windows receiver, with 8 MiB or 1 MiB writes alike (10.19–10.22 Gb/s);
+the Mac's sending CPU is the same (sys 2.85 vs 3.05 s for 16 GiB). On Mac
+loopback all sizes give 99–103 Gb/s.
+
+Small files into Windows, fixed: 34f0a0c writes files ≤ 8 MiB next to their
+destination and renames within the folder. Mac → PC over the cable, 2,000
+files (245 MiB), `--on-exist rename`, three runs: **1.30, 1.37, 1.29 s**
+(receiver 2.41–2.58 Gb/s, setup 0.09–0.10 s), against 23 s before; the PC's
+own loopback: 1.27–1.35 s, "finished in" 0.46–0.53 s (was 22 s). Mac → PC
+8 GiB: 9.51 Gb/s plain, 9.25–9.55 encrypted (the Windows receive cap).
+`--on-exist skip` with all 2,000 files already there: "nothing to send",
+compared in 0.41 s on the PC (0.15 s Mac loopback). That time is reading and
+hashing the 245 MiB on both sides, which is how "identical" is checked; it
+is the "setup" the PC saw (0.19 s vs 0.05 s). PC → Mac with 34f0a0c (PC ran
+them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
+
+Earlier (f945d70, 22b0a00) numbers are in git history.
+
+## Known limits
+
+- **Windows receive is capped at about 10 Gb/s.** The Windows USB4 P2P network
+  driver has no RSS, so all receive processing lands on one core. This is the
+  ceiling for every Mac → PC transfer (bench --reverse shows it without disks).
+- **The Mac MTU must be 9000 for PC → Mac speed.** `usb4xfer setup` sets it.
+- Small files into Windows are bound by file creation/close cost (NTFS,
+  Defender), not by the link.
+- Encryption is off by default (`--encrypt`); authentication is on.
+- Resume keeps partial files of > 8 MiB for 24 h in `.usb4xfer-partial` inside
+  the receiving folder; smaller files are sent again in full.
+- A receiver that is killed (not a cut connection) can leave
+  `name.usb4xfer-part-*` temp files of small files in the destination folders.
+- The app's receive switch uses port 46702 like `serve`: only one of them can
+  receive at a time.
+- The app closes an open file dialog when the page's connection closes
+  (tab closed or reloaded); a page that stays open but is forgotten keeps
+  the dialog until the 5-minute timeout.
+- Browser share URLs are IPv4 (and the mDNS name); a PC with Tailscale needs
+  `usb4xfer setup` before its browser can reach them.
+- Binaries are unsigned: Gatekeeper (`xattr -c`) and SmartScreen warnings.
+- Linux: builds and unit tests only (CI on Ubuntu); no Linux cable test yet.
+  `ip link` MTU changes do not survive a reboot.
+
+## Next
+
+1. A native window or tray icon around the app, with a "receive these
+   files?" prompt for unpaired senders.
+2. Signed installers: a signed and notarized macOS .pkg, a signed Windows
+   .msi/.exe, both running `setup` at install time (firewall rules,
+   MTU 9000); then release downloads and auto-update.
+3. Linux cable test (Thunderbolt networking on a Linux laptop).
+4. Mac → PC above 10 Gb/s needs RSS in the Windows USB4 network driver;
+   nothing to do on our side except keep the cap documented.
+5. The last ~1.3 Gb/s between plain and encrypted PC → Mac sends.
+
+## Compatibility with tbxfer
+
+usb4xfer was named tbxfer before v0.2.0. The binary, crate, CI artifacts,
+config folder, firewall rules, staging folder (`.usb4xfer-partial`) and
+environment variables (`USB4XFER_SOCKBUF`, `USB4XFER_IO_MAX`,
+`USB4XFER_CONFIG_DIR`) use the new name. Kept for compatibility:
+
+- Config: the first run copies `tbxfer`'s config folder (identity.pk8,
+  peers.json) to the `usb4xfer` one, so existing pairings keep working. The
+  old folder is left in place.
+- `TBXFER_*` environment variables are read when the `USB4XFER_*` one is
+  not set.
+- A receiver moves partial files from `.tbxfer-partial` into
+  `.usb4xfer-partial` when it starts, so they resume.
+- `doctor` counts Windows firewall rules named `tbxfer*` as ours; `setup`
+  replaces them with `usb4xfer*` rules, and `setup --undo` removes both.
+- Wire protocol unchanged (version 1): the Hello magic `TBXF`, the
+  authentication and pairing labels and the beacon program id `"tbxfer"`
+  keep the former name, because tbxfer builds only listen to that id and
+  both sides must agree on the labels. Beacons with `"usb4xfer"` are accepted
+  too, for a later switch.

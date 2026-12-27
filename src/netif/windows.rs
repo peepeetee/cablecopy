@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Windows: everything comes from GetAdaptersAddresses. The USB4 host-to-host
+//! link shows up as "USB4(TM) P2P Network Adapter" (compatible id
+//! USB4\USB4NET) or Intel "Thunderbolt(TM) Networking".
+
+use super::{IfAddr, Iface};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetAdaptersAddresses, GAA_FLAG_INCLUDE_PREFIX, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_NO_MULTICAST,
+};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+};
+
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+const IF_TYPE_IEEE80211: u32 = 71;
+const IF_OPER_STATUS_UP: i32 = 1;
+
+unsafe fn wstr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut n = 0;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+}
+
+fn adapters() -> io::Result<(Vec<u64>, u32)> {
+    let mut size: u32 = 32 << 10;
+    for _ in 0..4 {
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let r = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC as u32,
+                GAA_FLAG_INCLUDE_PREFIX,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
+        if r == NO_ERROR {
+            return Ok((buf, size));
+        }
+        if r != ERROR_BUFFER_OVERFLOW {
+            return Err(io::Error::from_raw_os_error(r as i32));
+        }
+    }
+    Err(io::Error::other(
+        "GetAdaptersAddresses: buffer keeps growing",
+    ))
+}
+
+pub fn list_raw() -> io::Result<Vec<Iface>> {
+    let (buf, _) = adapters()?;
+    let mut out = Vec::new();
+    let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !p.is_null() {
+        let a = unsafe { &*p };
+        p = a.Next;
+        let name = unsafe { wstr(a.FriendlyName) };
+        let desc = unsafe { wstr(a.Description) };
+        let mut it = Iface::new(&name);
+        it.description = desc.clone();
+        it.index = unsafe { a.Anonymous1.Anonymous.IfIndex };
+        if it.index == 0 {
+            it.index = a.Ipv6IfIndex;
+        }
+        it.mtu = a.Mtu;
+        it.up = a.OperStatus == IF_OPER_STATUS_UP;
+        it.running = it.up;
+        it.loopback = a.IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+        it.wifi = a.IfType == IF_TYPE_IEEE80211;
+        it.multicast = unsafe { a.Anonymous2.Flags } & IP_ADAPTER_NO_MULTICAST == 0;
+        let ld = desc.to_lowercase();
+        if ld.contains("usb4") || ld.contains("thunderbolt") {
+            it.os_says_tb = true;
+            it.reason = format!("adapter \"{desc}\"");
+        }
+        let mut u = a.FirstUnicastAddress;
+        while !u.is_null() {
+            let ua = unsafe { &*u };
+            u = ua.Next;
+            let sa = ua.Address.lpSockaddr;
+            if sa.is_null() {
+                continue;
+            }
+            let fam = unsafe { (*sa).sa_family };
+            let ip = if fam == AF_INET {
+                let s = unsafe { &*(sa as *const SOCKADDR_IN) };
+                IpAddr::V4(Ipv4Addr::from(u32::from_be(unsafe {
+                    s.sin_addr.S_un.S_addr
+                })))
+            } else if fam == AF_INET6 {
+                let s = unsafe { &*(sa as *const SOCKADDR_IN6) };
+                IpAddr::V6(Ipv6Addr::from(unsafe { s.sin6_addr.u.Byte }))
+            } else {
+                continue;
+            };
+            it.addrs.push(IfAddr {
+                ip,
+                prefix: ua.OnLinkPrefixLength,
+            });
+        }
+        out.push(it);
+    }
+    Ok(out)
+}
+
+pub fn name_to_index(name: &str) -> Option<u32> {
+    list_raw()
+        .ok()?
+        .into_iter()
+        .find(|i| i.name.eq_ignore_ascii_case(name))
+        .map(|i| i.index)
+}
+
+pub fn index_to_name(idx: u32) -> Option<String> {
+    // Windows zone ids are interface indexes; "fe80::1%12" is the native form.
+    let _ = idx;
+    None
+}

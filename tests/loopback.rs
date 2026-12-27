@@ -914,8 +914,13 @@ fn checkpoints_while_receiving() {
         first,
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(5600));
-    let side = stage_files(&srv, "json");
+    // Checkpoints are saved every 5 s; a busy CI machine can be late.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut side = stage_files(&srv, "json");
+    while side.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        side = stage_files(&srv, "json");
+    }
     assert_eq!(side.len(), 1, "no checkpoint while receiving");
     // The receiver dies here; simulate a restart with a new server on the
     // same folder: the next session resumes from the checkpoint.

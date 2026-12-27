@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds the release binaries on this computer (a Mac) into dist/, and with
-# --publish creates the GitHub release v<version> from them.
+# Builds the macOS and Linux release binaries on this computer (a Mac) into
+# dist/, adds the Windows one built on a PC by scripts/release.ps1 (put it
+# in dist-windows/), and with --publish creates the GitHub release
+# v<version> from them.
 #
-# Needs: rustup, zig and cargo-zigbuild (for the Windows and Linux builds),
-# and for --publish the gh CLI, signed in. See docs/build.md.
+# Needs: rustup, zig and cargo-zigbuild (for the Linux builds), and for
+# --publish the gh CLI, signed in. See docs/build.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,7 +23,6 @@ fi
 builds="
 aarch64-apple-darwin        build    cablecopy     cablecopy-darwin-arm64
 x86_64-apple-darwin         build    cablecopy     cablecopy-darwin-amd64
-x86_64-pc-windows-gnu       zigbuild cablecopy.exe cablecopy-windows-amd64.exe
 x86_64-unknown-linux-musl   zigbuild cablecopy     cablecopy-linux-amd64
 aarch64-unknown-linux-musl  zigbuild cablecopy     cablecopy-linux-arm64
 "
@@ -45,6 +46,15 @@ echo "$builds" | while read -r target sub bin asset; do
   cargo "$sub" --release --locked --target "$target"
   cp "target/$target/release/$bin" "dist/$asset"
 done
+
+win=dist-windows/cablecopy-windows-amd64.exe
+if [ -f "$win" ]; then
+  cp "$win" dist/
+  echo "== cablecopy-windows-amd64.exe (from dist-windows/)"
+elif [ "$publish" = yes ]; then
+  echo "no $win: build it on the PC with scripts\\release.ps1 and copy it here" >&2
+  exit 1
+fi
 
 # Refuse to go on if a binary still names this user or home folder.
 for f in dist/cablecopy-*; do

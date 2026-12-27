@@ -3,3 +3,4 @@
 *.cablecopy-part-*
 *.tbxfer-part-*
 /logs/
+/dist-windows/

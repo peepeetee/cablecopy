@@ -29,7 +29,10 @@ and macOS (arm64) as downloadable artifacts.
 
 ## Releases
 
-Releases are built on a Mac, not on GitHub. Once, install the tools:
+Releases are built on your own computers, not on GitHub: the macOS and Linux
+files on a Mac, the Windows file on a PC. Once, install the tools.
+
+Mac:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust
@@ -38,15 +41,19 @@ cargo install --locked cargo-zigbuild
 gh auth login
 ```
 
-Then raise the version in `Cargo.toml`, add its section to `CHANGELOG.md`,
-commit and push, and run:
+PC: Rust from [rustup](https://rustup.rs) and the Visual Studio Build Tools
+with "Desktop development with C++" (rustup offers to install them).
 
-```sh
-scripts/release.sh             # builds the five binaries and SHA256SUMS into dist/
-scripts/release.sh --publish   # the same, then creates the GitHub release v<version>
+Then raise the version in `Cargo.toml`, add its section to `CHANGELOG.md`,
+commit and push, and with both computers on that commit:
+
+```
+scripts\release.ps1            # PC: builds dist\cablecopy-windows-amd64.exe
+# copy that file to dist-windows/ in the Mac's copy of the repo
+scripts/release.sh             # Mac: builds the other four and SHA256SUMS into dist/
+scripts/release.sh --publish   # Mac: the same, then creates the GitHub release v<version>
 ```
 
-The script maps this computer's folder names out of the binaries
-(`--remap-path-prefix`) and stops if one still contains the user name, the
-home folder or the host name. The Windows build is the `x86_64-pc-windows-gnu`
-target, which needs no Visual C++ runtime.
+Both scripts map the computer's folder names out of the binaries
+(`--remap-path-prefix`) and stop if one still contains the user name, the
+home folder or the computer's name.

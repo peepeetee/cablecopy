@@ -75,6 +75,26 @@ authentication, on control and data connections.
 Found on the way and fixed after v0.3.0: many pairing connections opened at
 once each got a guess at the code, past the limit of 3.
 
+## v0.3.1 release check (2026-12-27)
+
+The published v0.3.1 files on the same pair over USB4, still paired from
+v0.3.0. One run each.
+
+| Direction | Test | Plain | `--encrypt` |
+|---|---|---|---|
+| PC → Mac | bench, 8 GiB | 24.5 Gb/s | 26.5 Gb/s |
+| Mac → PC | bench, 8 GiB | 10.2 Gb/s | 10.2 Gb/s |
+| PC → Mac | 4 GiB file | 22.9 Gb/s | 22.8 Gb/s |
+| Mac → PC | 4 GiB file | 9.3 Gb/s | 9.5 Gb/s |
+
+Both ways: `--on-exist skip` sent nothing, a send killed partway resumed
+and verified, and a fresh unpaired identity was refused, by the sender's own
+check. SHA-256 of the files received on the Mac matched; on the PC only
+cablecopy's own verification was used. The network buffer retry never
+triggered. Not tested over the cable: pairing with this version (the fix is
+covered by `tests/auth.rs`), a direct Ethernet cable, the share page, the
+Intel Mac and Linux builds.
+
 ## v0.3.0 release check (2026-12-27)
 
 The published v0.3.0 files, built on the Mac (macOS, Linux) and the PC

@@ -1,11 +1,12 @@
 # Changes
 
-## Unreleased
+## v0.3.1
 
 - Security: the limit of 3 wrong pairing codes now also holds for connections opened at the same time. Before, a machine on the cable could open many connections while `cablecopy pair` was waiting and get one guess at the 6-digit code on each.
 - The receiver reads at most 16 KiB from a sender that has not authenticated yet (was 256 MiB).
 - New tests: a sender that skips its own pairing check is refused by the receiver, on every connection type, and nothing is written.
 - `send` (and the app) resumes by itself when the system runs out of network buffers ("No buffer space available", seen once on a Mac), up to 5 times.
+- No protocol change: v0.3.1 works with v0.3.0 and v0.2.x machines.
 
 ## v0.3.0
 

@@ -1,6 +1,6 @@
 # Status
 
-cablecopy is a working proof of concept (v0.3.0-poc). Everything below was
+cablecopy is a working proof of concept (v0.3.1-poc). Everything below was
 measured on one real cable: ASUS GU605CM (Windows 11) ↔ MacBookPro18,2
 (M1 Max), USB4 / Thunderbolt networking, Mac bridge MTU 9000, on
 2026-12-16. Numbers are from the cablecopy summary line (sender wall time,

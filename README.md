@@ -4,7 +4,7 @@ Fast file transfer between two computers joined by one cable: USB4 / Thunderbolt
 
 It works between macOS and Windows 11 over USB4. A direct Ethernet cable is supported but has not been tried on real hardware yet, and neither have the Linux builds. One binary, no installer, no account.
 
-Status: proof of concept (v0.3.0-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
+Status: proof of concept (v0.3.1-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
 
 ![cablecopy app: a paired Windows PC on the cable, an 8 GiB encrypted send in progress](docs/app.png)
 

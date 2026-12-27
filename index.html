@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cablecopy: fast file transfer over a USB4 or Thunderbolt cable</title>
+<meta name="description" content="Copy files between a Mac and a Windows PC joined by one USB4 or Thunderbolt cable, at up to 22 Gb/s. Free and open source. One binary, no installer, no account.">
+<link rel="canonical" href="https://cablecopy.com/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cablecopy.com/">
+<meta property="og:title" content="cablecopy">
+<meta property="og:description" content="Copy files between two computers joined by one cable. Free and open source.">
+<meta property="og:image" content="https://cablecopy.com/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1d4ed8">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="hero">
+  <nav aria-label="Main">
+    <a class="name" href="/">cablecopy</a>
+    <a href="#use">How to use it</a>
+    <a href="#download">Download</a>
+    <a href="https://github.com/peepeetee/cablecopy">GitHub</a>
+  </nav>
+  <div class="intro">
+    <h1>Copy 8 GiB in 3 seconds, over one cable</h1>
+    <div>
+      <p>cablecopy sends files between two computers joined by a USB4 or Thunderbolt cable. It is one file to run, with no installer and no account.</p>
+      <p class="get"><a class="button" id="get" href="#download">Download</a> <a href="#download" id="others">All downloads</a></p>
+      <p class="note">Free and open source. Measured from a Windows 11 laptop to a MacBook Pro.</p>
+    </div>
+  </div>
+  <svg class="scene" viewBox="0 0 1200 430" role="img" aria-label="Two laptops joined by one yellow cable, with files moving from the left one to the right one">
+    <defs>
+      <linearGradient id="silver" x2="0" y2="1"><stop stop-color="#f3f5f8"/><stop offset="1" stop-color="#b9c1cd"/></linearGradient>
+      <linearGradient id="graph" x2="0" y2="1"><stop stop-color="#566072"/><stop offset="1" stop-color="#2b3240"/></linearGradient>
+      <path id="wire" d="M392 356C480 356 486 398 560 398 680 398 706 218 600 218S520 398 640 398C714 398 720 356 808 356"/>
+    </defs>
+    <path d="M0 378H1200V430H0Z" fill="#173fb3"/>
+    <g fill="#12338f"><path d="M30 384H410L452 402H70Z"/><path d="M790 384H1170L1212 402H830Z"/></g>
+    <use href="#wire" fill="none" stroke="#12338f" stroke-width="20" transform="translate(12 14)"/>
+    <use href="#wire" fill="none" stroke="#c99a00" stroke-width="20"/>
+    <use href="#wire" fill="none" stroke="#ffd21f" stroke-width="15" transform="translate(0 -2)"/>
+    <use href="#wire" class="flow" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" transform="translate(0 -2)"/>
+    <g id="pc">
+      <rect x="66" y="96" width="308" height="238" rx="12" fill="url(#graph)"/>
+      <rect x="76" y="106" width="288" height="212" rx="4" fill="#f5f7fa"/>
+      <path d="M30 334H410V352Q410 372 390 372H50Q30 372 30 352Z" fill="url(#graph)"/><path d="M30 334H410V338H30Z" fill="#7b869a"/>
+      <rect x="386" y="347" width="34" height="18" rx="4" fill="#161b26"/>
+      <g fill="#1c2230" font-size="17" font-weight="600"><text x="96" y="140">Movies</text>
+        <g font-weight="500" font-size="16"><text x="134" y="182">project-footage.mov</text><text x="134" y="226">interview.wav</text><text x="134" y="270">Photos</text></g></g>
+      <g><path d="M98 164h14l8 8v18H98z" fill="#1d4ed8"/><path d="M98 208h14l8 8v18H98z" fill="#8f9bb0"/><path d="M96 254h11l4 4h13v18H96z" fill="#8f9bb0"/></g>
+      <path d="M90 292H350" stroke="#d4dae4" stroke-width="2"/>
+    </g>
+    <g id="mac">
+      <rect x="826" y="96" width="308" height="238" rx="14" fill="url(#silver)"/>
+      <rect x="835" y="105" width="290" height="214" rx="7" fill="#10141d"/>
+      <path d="M790 334H1170V350Q1170 372 1148 372H812Q790 372 790 350Z" fill="url(#silver)"/><path d="M790 334H1170V338H790Z" fill="#fff"/><path d="M940 334H1020Q1018 343 1008 343H952Q942 343 940 334Z" fill="#a3acba"/>
+      <rect x="780" y="347" width="34" height="18" rx="4" fill="#161b26"/>
+      <g fill="#fff" font-weight="600" font-size="17"><text x="857" y="146">Receiving</text><text x="857" y="196" font-size="16" font-weight="500">project-footage.mov</text></g>
+      <rect x="857" y="212" width="246" height="12" rx="6" fill="#333b4b"/><rect class="bar" x="857" y="212" width="180" height="12" rx="6" fill="#ffd21f"/>
+      <text x="857" y="252" fill="#b4bdcc" font-size="15">5.9 of 8 GiB</text>
+    </g>
+  </svg>
+</header>
+
+<main>
+<section class="band speed">
+  <h2>A cable beats a gigabit network</h2>
+  <p>Time to copy one 8 GiB file. Shorter is better.</p>
+  <div class="bars">
+    <div><span>Windows to Mac, USB4</span><b style="--w:4.5%"></b><strong>3.1 s</strong></div>
+    <div><span>Mac to Windows, USB4</span><b style="--w:10.4%"></b><strong>7.2 s</strong></div>
+    <div class="ref"><span>Gigabit network</span><b style="--w:100%"></b><strong>69 s</strong></div>
+  </div>
+  <p class="note">The USB4 times come from measured speeds of about 22 and 9.5 Gb/s between an ASUS GU605CM and a MacBook Pro (M1 Max). The network time is the best a 1 Gb/s link can do. Mac to Windows is slower because the Windows USB4 network driver receives on one processor core. <a href="https://github.com/peepeetee/cablecopy/blob/main/STATUS.md">All measurements</a></p>
+</section>
+
+<section class="band use" id="use">
+  <h2>Plug in, pair once, send</h2>
+  <ol>
+    <li><h3>Plug in the cable</h3>
+      <p>Use a USB4 or Thunderbolt cable. One made only for charging will not work. Then run this once on both computers. It sets up the firewall and may ask for an administrator password.</p>
+      <pre><code>cablecopy setup</code></pre></li>
+    <li><h3>Pair the computers</h3>
+      <p>The first computer shows a 6-digit code. Type it on the second one.</p>
+      <pre><code>cablecopy pair</code></pre>
+      <pre><code>cablecopy pair --to auto</code></pre></li>
+    <li><h3>Send</h3>
+      <p>Start the receiver on one computer, then send from the other. They find each other.</p>
+      <pre><code>cablecopy serve</code></pre>
+      <pre><code>cablecopy send ~/Movies/project</code></pre></li>
+  </ol>
+  <p class="note">If something does not connect, <code>cablecopy doctor</code> checks the cable, the address, the other computer and the firewall.</p>
+</section>
+
+<section class="band shots">
+  <figure>
+    <figcaption><h2>There is an app too</h2><p>Run cablecopy with no command, or double-click it on Windows. The app opens in your browser and does all of this without typing commands.</p></figcaption>
+    <picture><source srcset="/img/app-dark.webp" media="(prefers-color-scheme:dark)"><img src="/img/app-light.webp" width="2160" height="1200" alt="The cablecopy app: a paired Windows PC on the cable, one file being sent and one folder done" loading="lazy"></picture>
+  </figure>
+  <figure>
+    <figcaption><h2>The other computer can use a browser</h2><p>Run <code>cablecopy web</code> and open the address it shows on the other computer. That computer can download and upload files without having cablecopy.</p></figcaption>
+    <picture><source srcset="/img/share-dark.webp" media="(prefers-color-scheme:dark)"><img src="/img/share-light.webp" width="2160" height="1280" alt="The share page in a browser: a list of folders and files with download buttons" loading="lazy"></picture>
+  </figure>
+</section>
+
+<section class="band facts">
+  <h2>What happens to your files</h2>
+  <dl>
+    <div><dt>They are checked</dt><dd>Every chunk is hashed. A file gets its real name only after it is verified.</dd></div>
+    <div><dt>Nothing is overwritten</dt><dd>A file that is already there is kept, and the new one is saved as “name (1)”. You can choose to skip or overwrite instead.</dd></div>
+    <div><dt>Cut-off copies resume</dt><dd>Run the same send again and it continues where it stopped.</dd></div>
+    <div><dt>Only paired computers can send</dt><dd>Each computer has its own key. Strangers on the cable are refused.</dd></div>
+    <div><dt>Encryption is optional</dt><dd>It is off by default. Add <code>--encrypt</code> for AES-256-GCM.</dd></div>
+    <div><dt>They stay on the cable</dt><dd>Files go straight from one computer to the other, not through a server.</dd></div>
+  </dl>
+</section>
+
+<section class="band download" id="download">
+  <h2>Download</h2>
+  <p>cablecopy is a proof of concept, tested on one Mac and one Windows PC. The files are not signed, so your system will warn you.</p>
+  <ul>
+    <li><a href="https://github.com/peepeetee/cablecopy/releases/latest/download/cablecopy-windows-amd64.exe" data-os="win">Windows 11 (x64)</a><span>Tested over USB4</span></li>
+    <li><a href="https://github.com/peepeetee/cablecopy/releases/latest/download/cablecopy-darwin-arm64" data-os="mac">macOS (Apple silicon)</a><span>Tested over USB4</span></li>
+    <li><a href="https://github.com/peepeetee/cablecopy/releases/latest/download/cablecopy-darwin-amd64">macOS (Intel)</a><span>Not tested yet</span></li>
+    <li><a href="https://github.com/peepeetee/cablecopy/releases/latest/download/cablecopy-linux-amd64" data-os="linux">Linux (x86_64)</a><span>Not tested over a cable yet</span></li>
+    <li><a href="https://github.com/peepeetee/cablecopy/releases/latest/download/cablecopy-linux-arm64">Linux (arm64)</a><span>Not tested yet</span></li>
+  </ul>
+  <div class="first">
+    <div><h3>First start on Windows</h3><p>SmartScreen shows a warning. Choose “More info”, then “Run anyway”. In PowerShell, type <code>.\cablecopy-windows-amd64.exe</code> where this page says <code>cablecopy</code>, or rename the file.</p></div>
+    <div><h3>First start on macOS</h3><p>In Terminal, in the folder with the download:</p>
+      <pre><code>mv cablecopy-darwin-arm64 cablecopy
+chmod +x cablecopy
+xattr -c cablecopy
+./cablecopy</code></pre></div>
+  </div>
+  <p class="note">A direct Ethernet cable is supported too, but has not been tried on real hardware yet. <a href="https://github.com/peepeetee/cablecopy/releases/latest">Release notes and checksums</a></p>
+</section>
+</main>
+
+<footer class="band">
+  <p><b>cablecopy</b> is free software under GPL-3.0-or-later.</p>
+  <p><a href="https://github.com/peepeetee/cablecopy">Source code</a> <a href="https://github.com/peepeetee/cablecopy/tree/main/docs">Documentation</a> <a href="https://github.com/peepeetee/cablecopy/issues">Report a problem</a></p>
+</footer>
+<script src="/site.js"></script>
+</body>
+</html>

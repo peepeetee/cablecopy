@@ -950,7 +950,7 @@ impl Progress {
                 printed = Instant::now();
                 let s = sent.load(Ordering::Relaxed);
                 let now = Instant::now();
-                let rate = gbps(s - last, (now - last_t).as_secs_f64());
+                let rate = gbps(s.saturating_sub(last), (now - last_t).as_secs_f64());
                 (last, last_t) = (s, now);
                 let n = s + reused.load(Ordering::Relaxed);
                 let pct = if total > 0 {
@@ -1079,6 +1079,12 @@ fn send_report(st: &client::Stats) -> String {
         out.push(format!(
             "{} already on the receiver (identical files or an interrupted transfer): not sent again",
             human_bytes(st.reused)
+        ));
+    }
+    if st.retries > 0 {
+        out.push(format!(
+            "this computer ran out of network buffers on the way: started again and resumed {} time(s)",
+            st.retries
         ));
     }
     for r in &st.result.renamed {

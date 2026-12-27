@@ -79,6 +79,9 @@ Flags: `serve [--dir DIR] [--port 46702] [--any] [--bind ADDR] [--on-exist renam
   (a pulled cable can look like silence), the new transfer stops the stale
   one and takes over its files. TCP keepalive notices a dead peer in about
   30 s.
+- If the sending computer runs out of network buffers (`No buffer space
+  available`), `send` waits a moment, starts the transfer again and resumes,
+  up to 5 times, and says so in its summary.
 - `bench` vs `send` separates link speed from disk speed. `bench --reverse`
   has the receiver send, so one machine measures both directions; receivers
   older than this feature are detected from their hello and refused with a

@@ -10,6 +10,7 @@
 //! link-local addresses carry their interface in the scope id already.
 
 use crate::netif::{self, Iface};
+use crate::util::out_of_buffers;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -164,8 +165,26 @@ fn pin_v4(_s: &Socket, _ifindex: u32) -> io::Result<()> {
     Ok(()) // the source-address bind below does the work on Linux
 }
 
-/// Connect to one target, pinned to its interface.
+/// Waits between attempts when the system is out of network buffers.
+const BUFFER_WAITS_MS: [u64; 5] = [50, 100, 200, 400, 800];
+
+/// Connect to one target, pinned to its interface. Tries again, with a new
+/// socket, while the system is out of network buffers.
 pub fn connect(t: &Target, timeout: Duration) -> io::Result<TcpStream> {
+    retry_out_of_buffers(|| connect_once(t, timeout))
+}
+
+fn retry_out_of_buffers<T>(mut f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for ms in BUFFER_WAITS_MS {
+        match f() {
+            Err(e) if out_of_buffers(&e) => std::thread::sleep(Duration::from_millis(ms)),
+            r => return r,
+        }
+    }
+    f()
+}
+
+fn connect_once(t: &Target, timeout: Duration) -> io::Result<TcpStream> {
     let dom = if t.addr.is_ipv4() {
         Domain::IPV4
     } else {
@@ -305,6 +324,33 @@ mod tests {
         let (_s, t) = connect_any(&ts, Duration::from_secs(3)).unwrap();
         assert_eq!(t.addr, good);
         assert!(connect_any(&ts[..1], Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn retries_only_when_out_of_buffers() {
+        #[cfg(unix)]
+        let code = libc::ENOBUFS;
+        #[cfg(windows)]
+        let code = windows_sys::Win32::Networking::WinSock::WSAENOBUFS;
+        let mut n = 0;
+        let r = retry_out_of_buffers(|| {
+            n += 1;
+            if n < 3 {
+                Err(io::Error::from_raw_os_error(code))
+            } else {
+                Ok(n)
+            }
+        });
+        assert_eq!(r.unwrap(), 3);
+        let mut n = 0;
+        let r: io::Result<()> = retry_out_of_buffers(|| {
+            n += 1;
+            Err(io::ErrorKind::ConnectionRefused.into())
+        });
+        assert_eq!(
+            (r.unwrap_err().kind(), n),
+            (io::ErrorKind::ConnectionRefused, 1)
+        );
     }
 
     #[test]

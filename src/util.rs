@@ -154,6 +154,20 @@ pub fn tune_stream(s: &TcpStream) {
     let _ = sr.set_send_buffer_size(n);
 }
 
+/// Whether the system ran out of network buffers (ENOBUFS, "No buffer space
+/// available"; WSAENOBUFS on Windows). It usually passes by itself.
+///
+/// Never repeat a *write* that failed with it: macOS reports the error even
+/// when part of the data was already queued, without saying how much, so the
+/// connection has to be given up.
+pub fn out_of_buffers(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    const CODE: i32 = libc::ENOBUFS;
+    #[cfg(windows)]
+    const CODE: i32 = windows_sys::Win32::Networking::WinSock::WSAENOBUFS;
+    e.raw_os_error() == Some(CODE)
+}
+
 /// TCP keepalive that notices a dead peer (cable pulled, sender machine
 /// asleep) within about half a minute instead of hours.
 pub fn keepalive(s: &TcpStream) {

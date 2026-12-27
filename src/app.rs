@@ -235,6 +235,9 @@ impl Job {
         let now = Instant::now();
         let sent = self.sent.load(Ordering::Relaxed);
         let mut q = self.samples.lock().unwrap();
+        if q.back().is_some_and(|&(_, b)| b > sent) {
+            q.clear(); // the transfer was started again
+        }
         q.push_back((now, sent));
         while q.len() > 2 && now - q[1].0 > Duration::from_secs(2) {
             q.pop_front();

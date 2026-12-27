@@ -21,7 +21,7 @@ setup included) unless noted.
 | Mac → PC | `--on-exist skip`, all 2,000 there | "nothing to send", 0.41 s |
 | Mac loopback | `web` download 8 GiB with curl / 5 GiB folder zip | ~68 / ~18 Gb/s |
 
-Tests: 114 (49 library, 26 app/CLI, 39 integration), run in CI on Linux,
+Tests: 120 (53 library, 26 app/CLI, 41 integration), run in CI on Linux,
 Windows and macOS.
 
 ## v0.2.0 release check (2026-12-27)
@@ -55,7 +55,9 @@ headless Chrome on Windows ("Connected over the USB4 cable").
 
 Seen once and not reproduced in 92 further sends: the first `send` on the
 Mac (to itself, over loopback) stopped with `No buffer space available (os
-error 55)`; running it again resumed and finished.
+error 55)`; running it again resumed and finished. The cause is not known.
+Since then `send` does that by itself (tested with made-up failures only; the
+real one has not come back).
 
 Not checked: clicking, drag and drop and uploads in a real browser window;
 the Gatekeeper and SmartScreen warnings on a browser download; `setup` on a

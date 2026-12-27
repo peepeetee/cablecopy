@@ -8,7 +8,7 @@ use crate::plan::{
 };
 use crate::proto::*;
 use crate::server::OnExist;
-use crate::util::{gbps, par_for, random_bytes, read_full_at, tune_stream};
+use crate::util::{gbps, out_of_buffers, par_for, random_bytes, read_full_at, tune_stream};
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs::{self, File};
 use std::io::Read;
@@ -97,6 +97,9 @@ pub struct Stats {
     pub encrypted: bool,
     /// The receiver's `--on-exist` policy for this transfer.
     pub on_exist: String,
+    /// Times the transfer was started again because the system ran out of
+    /// network buffers. The other numbers are about the last attempt.
+    pub retries: usize,
 }
 
 impl Stats {
@@ -219,7 +222,14 @@ pub fn send(opts: &SendOptions, paths: &[PathBuf]) -> Result<Stats> {
     send_collected(opts, collect(paths)?)
 }
 
-/// Transfer what [`collect`] found.
+/// Waits before starting a transfer again when the system ran out of
+/// network buffers.
+const RETRY_WAITS_MS: [u64; 5] = [250, 500, 1000, 2000, 4000];
+
+/// Transfer what [`collect`] found. If the system runs out of network
+/// buffers on the way, the transfer is started again on new connections and
+/// resumes: the receiver keeps what it got, as after any cut. (Repeating
+/// the failed write is not safe, see [`out_of_buffers`].)
 pub fn send_collected(opts: &SendOptions, c: Collected) -> Result<Stats> {
     let m = Manifest {
         chunk_size: opts.chunk_size,
@@ -232,7 +242,30 @@ pub fn send_collected(opts: &SendOptions, c: Collected) -> Result<Stats> {
             .map(|o| o.as_str().to_string())
             .unwrap_or_default(),
     };
-    let mut st = run(opts, m, Source::Files(c.sources))?;
+    let src = Arc::new(Source::Files(c.sources));
+    let mut retries = 0;
+    let mut st = loop {
+        let e = match run(opts, &m, src.clone()) {
+            Ok(st) => break st,
+            Err(e) => e,
+        };
+        let buffers = e
+            .chain()
+            .any(|c| c.downcast_ref().is_some_and(out_of_buffers));
+        // Once the receiver was told that all data is sent, it may already
+        // be moving files into place: a second run could save them twice.
+        if !buffers || opts.finalizing.load(Ordering::Relaxed) {
+            return Err(e);
+        }
+        let Some(&ms) = RETRY_WAITS_MS.get(retries) else {
+            return Err(e.context(format!("gave up after {retries} retries")));
+        };
+        retries += 1;
+        std::thread::sleep(Duration::from_millis(ms));
+        opts.sent.store(0, Ordering::Relaxed);
+        opts.reused.store(0, Ordering::Relaxed);
+    };
+    st.retries = retries;
     st.skipped = c.skipped;
     Ok(st)
 }
@@ -253,7 +286,7 @@ pub fn bench(opts: &SendOptions, size: u64) -> Result<Stats> {
     };
     let mut buf = vec![0u8; opts.chunk_size as usize];
     getrandom::fill(&mut buf).ok();
-    run(opts, m, Source::Mem(buf))
+    run(opts, &m, Arc::new(Source::Mem(buf)))
 }
 
 /// Ask the receiver to send `size` bytes from memory to us (like
@@ -599,7 +632,7 @@ fn check_have(
     skip
 }
 
-fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
+fn run(opts: &SendOptions, m: &Manifest, src: Arc<Source>) -> Result<Stats> {
     let t0 = Instant::now();
     let id: SessionId = random_bytes();
     let targets = if opts.targets.is_empty() {
@@ -624,7 +657,7 @@ fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
             m.on_exist
         );
     }
-    write_json(&mut ctl, FRAME_MANIFEST, &m)?;
+    write_json(&mut ctl, FRAME_MANIFEST, m)?;
     let acc: Accept = read_json(&mut ctl, FRAME_ACCEPT)?;
     if !acc.ok {
         bail!("receiver refused transfer: {}", acc.reason);
@@ -642,8 +675,8 @@ fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
             })
             .collect(),
     );
-    let skip = match &src {
-        Source::Files(paths) if !acc.have.is_empty() => check_have(&m, paths, &acc.have, &hashes),
+    let skip = match &*src {
+        Source::Files(paths) if !acc.have.is_empty() => check_have(m, paths, &acc.have, &hashes),
         _ => vec![Vec::new(); m.entries.len()],
     };
     for (i, e) in m.entries.iter().enumerate() {
@@ -662,7 +695,6 @@ fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
     let stop = Arc::new(AtomicBool::new(false));
     let first_err: Arc<Mutex<Option<anyhow::Error>>> = Arc::default();
     let conns: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
-    let src = Arc::new(src);
     let bench = m.bench;
     let cs = m.chunk_size;
 
@@ -785,8 +817,13 @@ fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
                     offset: p.offset,
                     hash: h,
                 };
-                if let Err(e) = write_chunk(&mut c, &ch, data) {
-                    abort(anyhow!("send: {e}"));
+                #[cfg(test)]
+                let r =
+                    tests::fail_write(&mut c, data).and_then(|()| write_chunk(&mut c, &ch, data));
+                #[cfg(not(test))]
+                let r = write_chunk(&mut c, &ch, data);
+                if let Err(e) = r {
+                    abort(anyhow::Error::new(e).context("send"));
                     return false;
                 }
                 sent.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -877,4 +914,107 @@ fn run(opts: &SendOptions, m: Manifest, src: Source) -> Result<Stats> {
         bail!("receiver reported failure: {msg}");
     }
     Ok(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{SenderOnExist, Server, ServerConfig};
+    use std::collections::HashMap;
+    use std::io::{self, Write};
+    use std::net::{SocketAddr, TcpListener};
+
+    /// Receiver address -> (chunk writes that still succeed, failures after
+    /// that).
+    static FAULTS: Mutex<Option<HashMap<SocketAddr, (usize, usize)>>> = Mutex::new(None);
+
+    /// Fail like macOS does: part of the data goes out, then ENOBUFS.
+    pub(super) fn fail_write(c: &mut Conn, data: &[u8]) -> io::Result<()> {
+        let peer = c.tcp.peer_addr()?;
+        {
+            let mut f = FAULTS.lock().unwrap();
+            let Some((ok, fail)) = f.as_mut().and_then(|m| m.get_mut(&peer)) else {
+                return Ok(());
+            };
+            if *ok > 0 {
+                *ok -= 1;
+                return Ok(());
+            }
+            if *fail == 0 {
+                return Ok(());
+            }
+            *fail -= 1;
+        }
+        let _ = c.write_all(&data[..data.len() / 2]);
+        #[cfg(unix)]
+        let code = libc::ENOBUFS;
+        #[cfg(windows)]
+        let code = windows_sys::Win32::Networking::WinSock::WSAENOBUFS;
+        Err(io::Error::from_raw_os_error(code))
+    }
+
+    /// Send a folder with a 24 MiB file, a small file and an empty one while
+    /// writes fail as told; returns the result, and the receiver's folder.
+    fn send_with_faults(
+        ok: usize,
+        fail: usize,
+    ) -> (Result<Stats>, Vec<u8>, PathBuf, tempfile::TempDir) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        let mut big = vec![0u8; 24 << 20];
+        getrandom::fill(&mut big).unwrap();
+        fs::write(tree.join("big"), &big).unwrap();
+        fs::write(tree.join("small"), b"small").unwrap();
+        fs::write(tree.join("empty"), b"").unwrap();
+        let srv = Server::new(ServerConfig {
+            dir: tmp.path().join("rx"),
+            on_exist: OnExist::Rename,
+            log: Arc::new(|s| eprintln!("server: {s}")),
+            auth: None,
+            open: true,
+            sender_on_exist: SenderOnExist::Safe,
+        })
+        .unwrap();
+        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = ln.local_addr().unwrap();
+        std::thread::spawn(move || srv.serve(ln));
+        FAULTS
+            .lock()
+            .unwrap()
+            .get_or_insert_default()
+            .insert(addr, (ok, fail));
+        let mut o = SendOptions::new(addr.to_string());
+        o.chunk_size = 1 << 20;
+        let r = send(&o, &[tree]);
+        (r, big, tmp.path().join("rx"), tmp)
+    }
+
+    #[test]
+    fn out_of_buffers_resumes_by_itself() {
+        let (r, big, rx, _tmp) = send_with_faults(12, 2);
+        let st = r.unwrap();
+        assert!((1..=2).contains(&st.retries), "{} retries", st.retries);
+        assert!(st.reused > 0, "started over instead of resuming");
+        assert_eq!(st.reused + st.bytes, big.len() as u64 + 5);
+        assert!(fs::read(rx.join("tree/big")).unwrap() == big);
+        assert_eq!(fs::read(rx.join("tree/small")).unwrap(), b"small");
+        assert_eq!(fs::read(rx.join("tree/empty")).unwrap(), b"");
+        // No "tree (1)", no leftovers.
+        assert_eq!(fs::read_dir(&rx).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(rx.join("tree")).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn out_of_buffers_gives_up() {
+        let (r, _, rx, _tmp) = send_with_faults(0, usize::MAX);
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.starts_with("gave up after 5 retries: send: "), "{e}");
+        // The receiver tidies up in its own time.
+        let t0 = Instant::now();
+        while rx.join("tree").exists() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!rx.join("tree").exists());
+    }
 }

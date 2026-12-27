@@ -716,6 +716,12 @@ if (B.apps && B.apps.length) {
     box.appendChild(card);
   });
   if (rec) { pick(rec); box.insertBefore(box.querySelector('[data-n="' + CSS.escape(rec.name) + '"]'), box.firstChild); }
+  else if (os) {
+    var osName = os === 'windows' ? 'Windows' : os === 'darwin' ? 'macOS' : 'Linux';
+    $('getnote').hidden = false;
+    $('getnote').textContent = 'None of these runs on this computer (' + osName + '): the other computer only has its own build. Get the ' +
+      osName + ' build from github.com/peepeetee/usb4xfer/releases.';
+  }
   $('runcmd').addEventListener('scroll', function () { fade(this); }, { passive: true });
   window.addEventListener('resize', function () { fade($('runcmd')); });
   $('runcopy').addEventListener('click', function () { copy($('runcmd').textContent, 'Command copied'); });

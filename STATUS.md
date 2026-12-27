@@ -24,6 +24,43 @@ setup included) unless noted.
 Tests: 114 (49 library, 26 app/CLI, 39 integration), run in CI on Linux,
 Windows and macOS.
 
+## v0.2.0 release check (2026-12-27)
+
+The published v0.2.0 downloads (`usb4xfer-windows-amd64.exe`,
+`usb4xfer-darwin-arm64`) on the same pair, the Mac freshly reinstalled
+(macOS 27.3.1), after `usb4xfer setup` on the Mac (MTU 1500 → 9000). Every
+transfer was checked by SHA-256 on the receiving side.
+
+| Direction | Test | Result |
+|---|---|---|
+| PC → Mac | `bench` 16 GiB, plain / `--encrypt` | 21.4–24.1 / 23.8–24.7 Gb/s |
+| PC → Mac | `send` 8 GiB, plain / `--encrypt` | 20.0–20.7 / 14.0 Gb/s (one encrypted run) |
+| PC → Mac | 2,000 small files (240 MiB) | 1.42 s |
+| PC → Mac | resume after killing the sender | 2.70 GiB reused, verified |
+| Mac → PC | `bench` 16 GiB, plain / `--encrypt` | 10.0 / 9.9 Gb/s |
+| Mac → PC | `send` 8 GiB, plain / `--encrypt` | 9.0–9.8 / 9.6 Gb/s |
+| Mac → PC | 2,000 small files (240 MiB) | 1.90 s |
+| Mac → PC | resume after killing the sender | 1.86 GiB reused, verified |
+| PC → Mac | `web`: 4 GiB download on the Mac, to disk | 9.0 Gb/s (24.1 discarded) |
+| Mac → PC | `web`: 4 GiB download on the PC, to disk | 8.9 Gb/s (10.2 discarded) |
+| both | `web`: 2 GiB upload in one PUT | 8.9–9.7 Gb/s |
+
+Also checked: pairing by hand with the 6-digit code, then `doctor` reports
+"paired" on both sides; a fresh unpaired identity is refused ("not paired
+with ..."); `--on-exist skip` sends nothing for identical files; browser
+mode key handling (401 without or with a wrong key), ranges, resumed
+downloads, folder and "all" zips, names with spaces and accents, " (1)"
+names for uploads that exist, `../` refused; the share page rendered in
+headless Chrome on Windows ("Connected over the USB4 cable").
+
+Seen once and not reproduced in 92 further sends: the first `send` on the
+Mac (to itself, over loopback) stopped with `No buffer space available (os
+error 55)`; running it again resumed and finished.
+
+Not checked: clicking, drag and drop and uploads in a real browser window;
+the Gatekeeper and SmartScreen warnings on a browser download; `setup` on a
+PC without the firewall rules; the Intel Mac and Linux builds.
+
 ## What works
 
 - **`usb4xfer app`**: the GUI, a page in the default browser served on
@@ -132,6 +169,11 @@ them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
 - Browser share URLs are IPv4 (and the mDNS name); a PC with Tailscale needs
   `usb4xfer setup` before its browser can reach them.
 - Binaries are unsigned: Gatekeeper (`xattr -c`) and SmartScreen warnings.
+- macOS can keep its 169.254.0.0/16 route on Wi-Fi. usb4xfer pins its own
+  sockets, but a browser on the Mac opening a PC's share page by IPv4
+  address may not connect (`doctor` warns; the `.local` name uses IPv6).
+- Senders whose duplicate session the receiver cancels only print "Broken
+  pipe".
 - Linux: builds and unit tests only (CI on Ubuntu); no Linux cable test yet.
   `ip link` MTU changes do not survive a reboot.
 

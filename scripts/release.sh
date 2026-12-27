@@ -60,7 +60,9 @@ fi
 for f in dist/cablecopy-*; do
   for word in "$HOME" "$(id -un)" "$(hostname)"; do
     [ "$word" != root ] || continue
-    if [ ${#word} -ge 3 ] && LC_ALL=C grep -a -q -F -- "$word" "$f"; then
+    # The project's public address may hold the same name as the user's.
+    if [ ${#word} -ge 3 ] && LC_ALL=C sed 's|github\.com/[A-Za-z0-9_-]*/cablecopy||g' "$f" |
+      LC_ALL=C grep -a -c -F -- "$word" >/dev/null; then
       echo "$f contains \"$word\": not publishing" >&2
       exit 1
     fi

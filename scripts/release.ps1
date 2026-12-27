@@ -29,6 +29,8 @@ Copy-Item "target\$target\release\cablecopy.exe" $out
 
 # Refuse to hand over a binary that still names this user, folder or PC.
 $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Resolve-Path $out)))
+# The project's public address may hold the same name as the user's.
+$text = $text -replace 'github\.com/[A-Za-z0-9_-]+/cablecopy', ''
 foreach ($word in @($env:USERPROFILE, $env:USERNAME, $env:COMPUTERNAME, "$PWD")) {
   if ($word.Length -ge 3 -and $text.IndexOf($word, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
     throw "$out contains `"$word`": do not publish it"

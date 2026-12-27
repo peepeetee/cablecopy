@@ -77,7 +77,7 @@ usb4xfer send secret.zip --encrypt       # AES-256-GCM
 usb4xfer bench --size 16GiB              # memory to memory, no disk
 ```
 
-- Folders keep their structure. Nothing is overwritten unless asked: an item that is already there is saved as `name (1)`. `--on-exist skip` skips identical files and `--on-exist overwrite` replaces them. Both `serve` and `send` take it, and a receiver only overwrites if it was started with overwrite itself.
+- Folders keep their structure. Nothing is overwritten unless asked: an item that is already there is saved as `name (1)`. `--on-exist skip` skips identical files and `--on-exist overwrite` replaces them. Both `serve` and `send` take it, and a receiver honours an overwrite request from a sender only if it was set up to allow it.
 - Every chunk is hashed and checked. Files get their real name only once verified.
 - A send that was cut off resumes when the same `send` is run again.
 - A receiver only accepts paired senders, unless started with `--open`.

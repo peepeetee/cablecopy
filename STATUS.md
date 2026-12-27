@@ -69,7 +69,7 @@ Windows and macOS.
 
 ## Measured
 
-Clean baseline, 49d7035, PC otherwise idle (the PC runs the commands):
+Clean baseline, PC otherwise idle (the PC runs the commands):
 
 | Direction | Test | Result |
 |---|---|---|
@@ -98,7 +98,7 @@ Windows receiver, with 8 MiB or 1 MiB writes alike (10.19–10.22 Gb/s);
 the Mac's sending CPU is the same (sys 2.85 vs 3.05 s for 16 GiB). On Mac
 loopback all sizes give 99–103 Gb/s.
 
-Small files into Windows, fixed: 34f0a0c writes files ≤ 8 MiB next to their
+Small files into Windows, fixed: the receiver writes files ≤ 8 MiB next to their
 destination and renames within the folder. Mac → PC over the cable, 2,000
 files (245 MiB), `--on-exist rename`, three runs: **1.30, 1.37, 1.29 s**
 (receiver 2.41–2.58 Gb/s, setup 0.09–0.10 s), against 23 s before; the PC's
@@ -107,10 +107,9 @@ own loopback: 1.27–1.35 s, "finished in" 0.46–0.53 s (was 22 s). Mac → PC
 `--on-exist skip` with all 2,000 files already there: "nothing to send",
 compared in 0.41 s on the PC (0.15 s Mac loopback). That time is reading and
 hashing the 245 MiB on both sides, which is how "identical" is checked; it
-is the "setup" the PC saw (0.19 s vs 0.05 s). PC → Mac with 34f0a0c (PC ran
+is the "setup" the PC saw (0.19 s vs 0.05 s). PC → Mac with that change (PC ran
 them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
 
-Earlier (f945d70, 22b0a00) numbers are in git history.
 
 ## Known limits
 

@@ -1,0 +1,116 @@
+# Browser mode: the other computer has no usb4xfer
+
+`usb4xfer web` serves a web page on the Thunderbolt link, so a computer without
+usb4xfer can download and upload with any browser (Safari, Chrome, Edge,
+Firefox):
+
+```sh
+usb4xfer web ~/Movies/project ~/notes.txt   # offer these; uploads go to ~/Downloads/usb4xfer
+usb4xfer web                                # offer the upload folder itself
+usb4xfer web big.iso --no-upload            # download only
+```
+
+It prints what to type on the other computer, one line per link address:
+
+```
+  On the other computer, open this in a browser:
+
+      http://169.254.10.1:46704/?k=k7m2qp
+
+  Access key: k7m2qp   (asked for if the address is typed without ?k=)
+```
+
+| Light | Dark |
+| --- | --- |
+| ![The share page in light mode: a folder list with thumbnails, sizes and dates](web-light-desktop.png) | ![The share page in dark mode](web-dark-desktop.png) |
+| ![On a phone: two photos selected for one .zip](web-light-phone.png) | ![On a phone, dark mode](web-dark-phone.png) |
+
+![Uploads: four files, two sending at once, with speed and time left](web-upload.png)
+
+| Preview | Key page |
+| --- | --- |
+| ![An image preview, with previous/next and download](web-preview.png) | ![The key page on a phone, dark mode](web-key.png) |
+
+The page (`src/web/`: HTML, CSS and script compiled into the binary, no
+external assets) follows the system's light or dark mode and works at phone
+width:
+
+- **Browse** subfolders without reloading (the back button works), sort by
+  name, size or date, filter with `/`, move with the arrow keys and select
+  with space. The list refreshes by itself every few seconds when files
+  change, keeping the selection and the scroll position.
+- **Select** several files or folders and download them as one .zip (`POST
+  /zip`, sent through a hidden frame, so the page stays and an error shows as
+  a message); a folder or "Download all" is also one .zip. Zips have an exact
+  `Content-Length`, so the browser shows their progress.
+- **Preview** images (small ones as thumbnails), video, audio and text in the
+  page, PDFs in a new tab (`/v/`, with `Content-Security-Policy: sandbox`;
+  HTML and SVG are shown as plain text, never run). "Copy link" copies a
+  download link that includes the key, for curl or another browser.
+- **Upload** with a drop zone (or drop anywhere on the page), file and folder
+  pickers, three files at a time, a progress bar with speed and time left for
+  each, cancel and retry. Files over 64 MiB go in 64 MiB chunks
+  (`Content-Range` PUTs to a hidden `.usb4xfer-part-ID` file), so a dropped
+  connection or a retry resumes where it stopped (the speed shown counts only
+  what was sent after the resume). A name that is taken is reported as "Saved
+  as name (1).ext". While the page shows a folder inside the upload folder,
+  uploads go into that folder (`&into=`); elsewhere the page says where they
+  go.
+- **Header**: the machine name and whether this browser reached it over the
+  USB4 cable (the interface name is in the tooltip; or, in amber, over Wi-Fi
+  or another network), with the speed of the last large transfer. "Open elsewhere" shows the
+  address with the key as text and as a QR code.
+- **Get usb4xfer** highlights the build for the visitor's system and gives the
+  one command that starts it.
+- **Keyboard and screen readers**: real buttons and links, visible focus,
+  labelled controls, `aria-sort` on the columns, live regions for upload
+  status.
+
+- **Key.** Every request needs the six-character key, once as `?k=` (or typed
+  into the page), then an HttpOnly cookie. A wrong key costs a one-second
+  delay. The key is new on every start. `curl "http://.../f/NAME?k=KEY"` also
+  works.
+- **Download.** The page lists the shared files and folders with sizes. Files
+  are sent with `Content-Length` and byte ranges, so the browser shows
+  progress and can resume an interrupted download. Folders (and "Download
+  all") stream as a .zip: stored, no compression, ZIP64 above 4 GiB, length
+  known in advance. Symlinks are not listed or followed.
+- **Upload.** Drop files or folders on the page, or use the file / folder
+  pickers. Each file streams to disk (a `.usb4xfer-part-*` temp file, renamed
+  when complete), with the same path checks and the same `--on-exist`
+  choices as `serve`: by default a folder that is already there is uploaded
+  as `folder (1)/` (one drop or pick is one batch), a file as `name (1).ext`.
+  With `skip`, an upload identical to the file already there (size, time,
+  contents) is discarded after it arrives (a browser cannot hash the file
+  before sending it). The modification time is kept.
+- **Same origin only.** Uploads and zip requests (PUT, POST) are refused when
+  the browser says they come from another site (`Origin`, `Sec-Fetch-Site`);
+  the session cookie is `SameSite=Strict` as well.
+- **Get usb4xfer.** The page offers the running executable itself, under its
+  release name (`usb4xfer-windows-amd64.exe`, `usb4xfer-darwin-arm64`, ...), plus
+  release builds for other systems with exactly those names next to the
+  executable or in a `dist` folder beside or above it (nothing else: no
+  backups such as `usb4xfer-prev-*.exe`). Each comes with the commands to start
+  it under the name it downloads as.
+- The terminal shows each transfer as it runs and its final speed. On
+  loopback (M1 Max) one 8 GiB file downloads at about 68 Gb/s with curl and a
+  5 GiB folder zip at about 18 Gb/s, so the cable, not the server, is the
+  limit.
+- It binds only to Thunderbolt/USB4 addresses like `serve` (`--any` to widen).
+  Browsers cannot use IPv6 zone ids (`fe80::1%en5`), so the printed URLs are
+  IPv4. If the machine's mDNS name resolves to a link address it is printed
+  too (`http://My-Mac.local:46704/`).
+- **Tailscale / VPN on the PC.** usb4xfer pins its own sockets to the USB4
+  interface, but a browser cannot. If a VPN holds a 169.254.0.0/16 route with
+  a better metric (Tailscale does), the browser's traffic to the Mac goes into
+  the VPN and the page never loads. `usb4xfer doctor` on the PC detects this;
+  the fix, in an admin PowerShell on the PC:
+
+  ```powershell
+  Get-NetAdapter | ? InterfaceDescription -match 'USB4|Thunderbolt' | % { Set-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -InterfaceMetric 1 }
+  ```
+
+  When `usb4xfer web` runs on Windows it runs the same check and prints the fix
+  for that machine.
+- Windows serving: `usb4xfer setup` adds the inbound rule for TCP 46704
+  (link-local peers only); `doctor` checks it.

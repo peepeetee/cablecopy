@@ -1782,6 +1782,11 @@ mod tests {
         // Names are cut to 64 characters when paired.
         let name = v["name"].as_str().unwrap();
         assert!(!name.is_empty() && hostname().starts_with(name), "{v}");
+        // The receiver stores the pairing just after it answers.
+        let until = Instant::now() + Duration::from_secs(10);
+        while a.app.cfg.auth.peers().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(25));
+        }
         assert_eq!(a.app.cfg.auth.peers().len(), 1);
         assert_eq!(b.app.cfg.auth.peers().len(), 1);
         let p = a.state()["pairing"].clone();

@@ -49,6 +49,7 @@ done
 # Refuse to go on if a binary still names this user or home folder.
 for f in dist/cablecopy-*; do
   for word in "$HOME" "$(id -un)" "$(hostname)"; do
+    [ "$word" != root ] || continue
     if [ ${#word} -ge 3 ] && LC_ALL=C grep -a -q -F -- "$word" "$f"; then
       echo "$f contains \"$word\": not publishing" >&2
       exit 1

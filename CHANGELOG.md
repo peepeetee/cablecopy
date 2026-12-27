@@ -1,5 +1,13 @@
 # Changes
 
+## v0.3.0
+
+- Renamed from usb4xfer to cablecopy. The config folder, pairings, partial files, `USB4XFER_*` variables and firewall rules of usb4xfer (and tbxfer) carry over. On Windows, run `cablecopy setup` once to rename the firewall rules.
+- Direct Ethernet cable: a wired port whose addresses are all link-local is used like the USB4 link (`DC` in `cablecopy interfaces`). A port on a network with DHCP or a router is not. Not tested on real hardware yet.
+- A wired port with a 169.254 address next to a routable one (for example on an IPv6-only network) is no longer used.
+- Two more tests that depended on timing wait instead.
+- No protocol change: v0.3.0 works with v0.2.x machines.
+
 ## v0.2.1
 
 - Share page: the key page fits a phone screen.

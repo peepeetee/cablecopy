@@ -51,13 +51,13 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
     println!("System");
     os_version(&mut c);
 
-    println!("Thunderbolt/USB4 network interface");
+    println!("Cable link (Thunderbolt/USB4 or direct Ethernet)");
     let tb: Vec<_> = netif::list()?
         .into_iter()
         .filter(|i| i.kind != Kind::Other)
         .collect();
     if tb.is_empty() {
-        c.bad("no Thunderbolt/USB4 network interface found".into());
+        c.bad("no Thunderbolt/USB4 network interface or direct Ethernet link found".into());
         hint_no_interface();
     }
     let mut has_addr = false;
@@ -82,8 +82,8 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
             it.mtu,
             addrs.join(" ")
         );
-        if it.kind == Kind::Possible {
-            c.hmm(format!("{line} (guessed from a 169.254 address)"));
+        if it.kind == Kind::Direct && it.up && it.running {
+            c.ok(format!("{line} (direct cable: only link-local addresses)"));
         } else if it.up && it.running {
             c.ok(line);
         } else if !it.members.is_empty() || !it.addrs.is_empty() {
@@ -112,7 +112,7 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
         }
     }
     if !tb.is_empty() && !has_addr {
-        c.bad("no Thunderbolt interface has an IP address yet".into());
+        c.bad("no cable link has an IP address yet".into());
     }
 
     if cfg!(windows) {
@@ -793,6 +793,11 @@ fn os_version(c: &mut Checker) {
 }
 
 fn hint_no_interface() {
+    println!(
+        "         Ethernet: join the two computers with one Ethernet cable, with no router or"
+    );
+    println!("         switch on it, and wait about a minute for both to give themselves a");
+    println!("         169.254.x.x address. A port on a home or office network is not used.");
     if cfg!(target_os = "macos") {
         println!("         macOS: System Settings > Network > Thunderbolt Bridge must exist and be active;");
         println!("         if missing: Network > ... > Add Service > Thunderbolt Bridge.");

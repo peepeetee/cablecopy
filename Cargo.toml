@@ -1,11 +1,11 @@
 [package]
 name = "cablecopy"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Fast file transfer over a USB4 / Thunderbolt cable (host-to-host IP link; macOS, Windows, Linux)"
+description = "Fast file transfer between two computers joined by one cable: USB4 / Thunderbolt or direct Ethernet (macOS, Windows, Linux)"
 readme = "README.md"
-keywords = ["thunderbolt", "usb4", "file-transfer", "networking"]
+keywords = ["thunderbolt", "usb4", "ethernet", "file-transfer", "networking"]
 categories = ["command-line-utilities", "network-programming"]
 
 [lib]

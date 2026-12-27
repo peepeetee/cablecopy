@@ -45,8 +45,9 @@ The kernel's `thunderbolt-net` driver gives an interface named
 `thunderbolt0` once the cable is in and the other machine has Thunderbolt
 networking on. cablecopy recognises it by name, by its driver
 (`/sys/class/net/*/device/driver` → `thunderbolt-net`) or by its bus
-(`device/subsystem` → `thunderbolt`), so a renamed interface is found too;
-any non-Wi-Fi interface with a 169.254 address is a fallback candidate.
+(`device/subsystem` → `thunderbolt`), so a renamed interface is found too.
+A wired interface with only link-local addresses counts as a direct cable
+(see Ethernet cable below).
 
 `cablecopy setup` loads the module if needed (`modprobe thunderbolt-net`),
 brings the link up and sets MTU 9000 (`ip link set dev thunderbolt0 mtu
@@ -59,6 +60,38 @@ firewalld, `sudo firewall-cmd --permanent --zone=trusted
 has no 169.254 address (IPv6 link-local works without one), it prints a
 NetworkManager command for a link-local profile. `ip link` MTU changes do
 not survive a reboot; the NetworkManager profile (`ethernet.mtu 9000`) does.
+
+## Ethernet cable
+
+Not tested on real hardware yet.
+
+Join the two computers with one Ethernet cable, with no router or switch in
+between. Any cable works: ports made in the last twenty years cross over by
+themselves. A USB or Thunderbolt Ethernet adapter counts as a port.
+
+1. Leave both ports on automatic addressing (DHCP). No server answers on a
+   bare cable, so after up to a minute macOS and Windows give themselves a
+   `169.254.x.x` address. On Linux with NetworkManager, set the wired
+   connection's IPv4 method to "Link-Local Only"
+   (`nmcli connection modify NAME ipv4.method link-local`).
+2. `cablecopy interfaces` marks the port `DC` (direct cable). `cablecopy
+   doctor` checks the rest.
+3. On Windows, run `cablecopy setup` once for the firewall rules. They only
+   accept link-local peers, whatever the adapter.
+
+cablecopy treats a wired port as a direct cable only while every address on
+it is link-local (169.254.0.0/16, fe80::/10). A port on a home or office
+network has an address from DHCP or from the router (IPv6 included) and is
+left alone: `interfaces` says "not a direct cable: on a network". `serve
+--any` or `--bind` still listen anywhere you tell them to.
+
+What this cannot tell apart: a switch with no DHCP server and no router,
+joining a few machines that all gave themselves addresses, looks like one
+cable. Receivers still only accept paired senders and the share page still
+needs its key, so keep `serve --open` for a cable you can see both ends of.
+
+`setup` does not raise the MTU of an Ethernet port. 1500 is fine up to
+about 10 Gb/s.
 
 ## MTU and firewall on macOS
 

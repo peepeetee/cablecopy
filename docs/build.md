@@ -29,8 +29,24 @@ and macOS (arm64) as downloadable artifacts.
 
 ## Releases
 
-Raise the version in `Cargo.toml`, then push that commit to the `release`
-branch (`git push origin main:release`). `.github/workflows/release.yml`
-builds the five binaries on GitHub's machines and publishes them as a GitHub
-release tagged `v<version>`, with a `SHA256SUMS` file. Pushing a tag such as
-`v0.2.0` does the same.
+Releases are built on a Mac, not on GitHub. Once, install the tools:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust
+brew install zig gh
+cargo install --locked cargo-zigbuild
+gh auth login
+```
+
+Then raise the version in `Cargo.toml`, add its section to `CHANGELOG.md`,
+commit and push, and run:
+
+```sh
+scripts/release.sh             # builds the five binaries and SHA256SUMS into dist/
+scripts/release.sh --publish   # the same, then creates the GitHub release v<version>
+```
+
+The script maps this computer's folder names out of the binaries
+(`--remap-path-prefix`) and stops if one still contains the user name, the
+home folder or the host name. The Windows build is the `x86_64-pc-windows-gnu`
+target, which needs no Visual C++ runtime.

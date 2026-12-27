@@ -1,10 +1,10 @@
 # cablecopy
 
-Fast file transfer between two computers over a USB4 / Thunderbolt cable.
+Fast file transfer between two computers joined by one cable: USB4 / Thunderbolt, or plain Ethernet.
 
-It works between macOS and Windows 11. Linux builds exist but have not been tried on a real cable yet. One binary, no installer, no account.
+It works between macOS and Windows 11 over USB4. A direct Ethernet cable is supported but has not been tried on real hardware yet, and neither have the Linux builds. One binary, no installer, no account.
 
-Status: proof of concept (v0.2.1-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
+Status: proof of concept (v0.3.0-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
 
 ![cablecopy app: a paired Windows PC on the cable, an 8 GiB encrypted send in progress](docs/app.png)
 
@@ -19,7 +19,7 @@ ASUS GU605CM (Windows 11) ↔ MacBook Pro (M1 Max), one cable, Mac bridge MTU 90
 | Mac → PC | 8 GiB file | 9.51 Gb/s |
 | Mac → PC | 2,000 small files (245 MiB) | 1.29–1.37 s |
 
-Mac → PC stops at about 10 Gb/s because the Windows USB4 network driver receives on one core.
+These are over USB4. Mac → PC stops at about 10 Gb/s because the Windows USB4 network driver receives on one core. Over Ethernet the port sets the limit (1, 2.5 or 10 Gb/s).
 
 ## Install
 
@@ -109,7 +109,7 @@ Details and more screenshots: [docs/browser-mode.md](docs/browser-mode.md).
 
 ## How it works
 
-macOS has no supported raw Thunderbolt host-to-host API, only IP networking over the cable, and Windows 11 ships a matching driver. So two connected computers already share a point-to-point link with `169.254.x.x` and `fe80::` addresses. cablecopy finds that interface, binds only to it, discovers the other computer with multicast beacons, and sends files over parallel TCP streams.
+macOS has no supported raw Thunderbolt host-to-host API, only IP networking over the cable, and Windows 11 ships a matching driver. So two connected computers already share a point-to-point link with `169.254.x.x` and `fe80::` addresses. Two computers on one Ethernet cable end up the same way: no DHCP server answers, so each gives itself a `169.254.x.x` address. cablecopy finds that interface, binds only to it, discovers the other computer with multicast beacons, and sends files over parallel TCP streams.
 
 Ports: TCP 46702 for transfers, UDP 46703 for discovery, TCP 46704 for browser mode.
 
@@ -118,6 +118,8 @@ Protocol, threading and the source layout: [docs/how-it-works.md](docs/how-it-wo
 ## Security
 
 Authentication is on by default: Ed25519 identities, paired once with a 6-digit code through SPAKE2. Encryption is off by default. Without `--encrypt`, data on the cable is not encrypted and its integrity check is not cryptographic. Browser mode needs its key but serves plain HTTP, so it is meant for the direct cable only.
+
+An Ethernet port counts as a cable only while all its addresses are link-local. A port on a home or office network has an address from DHCP or the router, and cablecopy does not listen there.
 
 Details: [docs/security.md](docs/security.md).
 

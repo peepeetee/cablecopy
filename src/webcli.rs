@@ -131,7 +131,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     };
     println!();
     if shown_addrs.is_empty() {
-        println!("  No Thunderbolt/USB4 IPv4 address yet. Plug in the cable; the address will be");
+        println!("  No cable link IPv4 address yet. Plug in the cable; the address will be");
         println!("  printed here when the link comes up (or use --any).");
     } else {
         println!("  On the other computer, open this in a browser:");

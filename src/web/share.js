@@ -124,9 +124,9 @@ function showLink(l) {
   if (!l || l.kind === 'unknown') { c.hidden = true; return; }
   var cls = 'chip', txt, extra = '';
   if (l.kind === 'usb4') { cls += ' ok'; txt = 'Connected over the USB4 cable'; }
-  else if (l.kind === 'cable') { cls += ' ok'; txt = 'Connected over the USB4 / Thunderbolt cable'; }
+  else if (l.kind === 'cable') { cls += ' ok'; txt = 'Connected over a direct cable'; }
   else if (l.kind === 'loopback') { txt = 'This computer (loopback)'; }
-  else if (l.kind === 'wifi') { cls += ' warn'; txt = 'Over Wi-Fi, not the USB4 cable: transfers will be slow'; }
+  else if (l.kind === 'wifi') { cls += ' warn'; txt = 'Over Wi-Fi, not the cable: transfers will be slow'; }
   else { cls += ' warn'; txt = 'Not over the USB4 cable'; }
   // The interface name (bridge0, Ethernet 3, ...) means little to the
   // other computer: it goes in the tooltip.

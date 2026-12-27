@@ -46,5 +46,12 @@ computer could still talk to it, as it could run cablecopy itself.
 meant for the direct cable only. Do not run `serve --any --open` on a shared
 network.
 
+**Which interfaces.** cablecopy listens only on cable links: interfaces the
+system names as Thunderbolt/USB4, and wired interfaces whose every address
+is link-local (a direct Ethernet cable; [setup.md](setup.md#ethernet-cable)
+says how that is decided and where it can be wrong). Wi-Fi, VPNs and ports
+with an address from DHCP or a router are not used unless you pass `--any`
+or `--bind`.
+
 Other known PoC limits: symlinks and special files are skipped by the sender;
 a pre-existing symlink inside the destination folder is followed.

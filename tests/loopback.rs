@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tempfile::TempDir;
 use xxhash_rust::xxh3::{xxh3_64, Xxh3};
 
@@ -823,6 +823,11 @@ fn cut_transfer_leaves_no_claimed_folder() {
     o.streams = 1;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     wait_for_sidecars(&srv);
+    // The receiver removes the claimed folder just after the cut.
+    let until = Instant::now() + Duration::from_secs(10);
+    while top_names(srv.dir()) != ["tree"] && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(top_names(srv.dir()), ["tree"]);
     no_temp_files(&srv.dir().join("tree"));
     let mut o = SendOptions::new(&addr);

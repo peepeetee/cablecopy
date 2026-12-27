@@ -261,7 +261,7 @@ $('jobs').innerHTML=h}
 
 function renderReceive(){var r=S.receive||{};$('ron').checked=!!r.on;$('rdot').classList.toggle('hide',!r.on);
 $('rstate').textContent=r.on?'Receiving':'Not receiving';$('rdir').textContent=r.dir||'';if(r.on)$('ropen').checked=!!r.open;
-$('raddr').textContent=r.on?(r.addrs&&r.addrs.length?'Listening on '+r.addrs.join(', '):'Waiting for the cable link (no Thunderbolt address yet)'):'';
+$('raddr').textContent=r.on?(r.addrs&&r.addrs.length?'Listening on '+r.addrs.join(', '):'Waiting for the cable link (no address on it yet)'):'';
 $('rerr').textContent=r.error||'';
 var rc=r.recent||[];$('recent').innerHTML=rc.length?'<div class="log" style="max-height:none">'+rc.map(esc).join('\n')+'</div>':'<div class="empty">None yet.</div>';
 $('rlog').textContent=(r.log||[]).join('\n')}

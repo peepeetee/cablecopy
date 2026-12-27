@@ -1724,7 +1724,7 @@ impl WebServer {
                 use crate::netif::Kind;
                 let kind = match i.kind {
                     Kind::Thunderbolt => "usb4",
-                    Kind::Possible => "cable",
+                    Kind::Direct => "cable",
                     Kind::Other if i.wifi => "wifi",
                     Kind::Other => "other",
                 };

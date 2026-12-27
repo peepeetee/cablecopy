@@ -2,7 +2,7 @@
 
 ```sh
 cablecopy app                   # the app, in the browser (also: cablecopy with no command)
-cablecopy interfaces            # list interfaces; TB = Thunderbolt/USB4, ? = possible
+cablecopy interfaces            # list interfaces; TB = Thunderbolt/USB4, DC = direct cable (Ethernet)
 cablecopy doctor                # check link, address, peer, firewall
 cablecopy setup                 # firewall rules + network profile (one admin prompt)
 cablecopy version               # version and the git commit it was built from

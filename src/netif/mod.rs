@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Finds the network interfaces that carry a Thunderbolt/USB4 host-to-host
-//! IP link, and resolves addresses with IPv6 zone ids.
+//! Finds the network interfaces that carry a cable link between two
+//! computers (a Thunderbolt/USB4 host-to-host IP link, or a direct Ethernet
+//! cable), and resolves addresses with IPv6 zone ids.
 
 use std::collections::HashMap;
 use std::io;
@@ -29,7 +30,7 @@ pub use platform::{index_to_name, list_raw, name_to_index};
 /// Linux: why an interface is a Thunderbolt/USB4 network link, from its
 /// name and the names of its /sys/class/net/<if>/device/driver and
 /// device/subsystem links. `None`: not one (it may still be a
-/// [`Kind::Possible`] link through its 169.254 address).
+/// [`Kind::Direct`] link through its 169.254 address).
 pub fn linux_tb_reason(name: &str, driver: &str, subsystem: &str) -> Option<&'static str> {
     let d = driver.to_ascii_lowercase();
     if d == "thunderbolt-net" || d == "thunderbolt_net" {
@@ -49,8 +50,10 @@ pub fn linux_tb_reason(name: &str, driver: &str, subsystem: &str) -> Option<&'st
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Other,
-    /// Link-local IPv4 on a non-Wi-Fi, non-virtual interface: maybe a TB link.
-    Possible,
+    /// A direct cable that the OS does not name as Thunderbolt/USB4, such as
+    /// an Ethernet cable between two computers: a wired interface whose only
+    /// addresses are link-local. See [`direct_cable`].
+    Direct,
     /// Named/described as Thunderbolt or USB4 by the OS.
     Thunderbolt,
 }
@@ -162,6 +165,31 @@ pub fn is_link_local6(ip: &Ipv6Addr) -> bool {
     ip.segments()[0] & 0xffc0 == 0xfe80
 }
 
+/// Whether the addresses of a wired interface are those of a direct cable
+/// between two computers rather than of a network.
+///
+/// A computer that finds no DHCP server gives itself a 169.254.x.x address,
+/// which is what happens on a cable that ends in another computer. On a
+/// home or office network a DHCP server or a router hands out a routable
+/// address instead (or as well, for IPv6). So: a link-local IPv4 address and
+/// nothing routable is a direct cable (`Some(Ok)`); a link-local IPv4
+/// address next to a routable one is a network (`Some(Err(that address))`);
+/// no link-local IPv4 address is not a candidate (`None`).
+///
+/// A switch with no DHCP server and no router between a few self-addressed
+/// machines looks the same as one cable. Nothing on such a segment is
+/// reachable from outside it.
+pub fn direct_cable(addrs: &[IfAddr]) -> Option<Result<(), IpAddr>> {
+    if !addrs.iter().any(|a| is_link_local4(&a.ip)) {
+        return None;
+    }
+    let routable = addrs.iter().map(|a| a.ip).find(|ip| match ip {
+        IpAddr::V4(v) => !v.is_link_local(),
+        IpAddr::V6(v) => !is_link_local6(v),
+    });
+    Some(routable.map_or(Ok(()), Err))
+}
+
 /// All interfaces, classified, Thunderbolt first.
 pub fn list() -> io::Result<Vec<Iface>> {
     let mut out = list_raw()?;
@@ -171,12 +199,17 @@ pub fn list() -> io::Result<Vec<Iface>> {
         }
         if it.os_says_tb {
             it.kind = Kind::Thunderbolt;
-        } else if !it.wifi
-            && !is_virtual(&it.name, &it.description)
-            && it.addrs.iter().any(|a| is_link_local4(&a.ip))
-        {
-            it.kind = Kind::Possible;
-            it.reason = "169.254/16 address on a non-Wi-Fi interface".into();
+        } else if !it.wifi && !is_virtual(&it.name, &it.description) {
+            match direct_cable(&it.addrs) {
+                Some(Ok(())) => {
+                    it.kind = Kind::Direct;
+                    it.reason = "direct cable: only link-local addresses".into();
+                }
+                Some(Err(ip)) => {
+                    it.reason = format!("not a direct cable: on a network (has the address {ip})");
+                }
+                None => {}
+            }
         }
     }
     // Members of a Thunderbolt bridge are Thunderbolt too (the bridge carries the IP).
@@ -198,8 +231,8 @@ pub fn list() -> io::Result<Vec<Iface>> {
     Ok(out)
 }
 
-/// Thunderbolt (then possible-Thunderbolt) interfaces that are up and have
-/// an address.
+/// Cable links (Thunderbolt/USB4 first, then other direct cables) that are
+/// up and have an address.
 pub fn candidates() -> io::Result<Vec<Iface>> {
     let all = list()?;
     let mut v: Vec<Iface> = all
@@ -319,6 +352,30 @@ mod tests {
         assert_eq!(linux_tb_reason("enp3s0", "r8169", "pci"), None);
         assert_eq!(linux_tb_reason("enx00e04c", "r8152", "usb"), None);
         assert_eq!(linux_tb_reason("wlp2s0", "iwlwifi", "pci"), None);
+    }
+
+    #[test]
+    fn direct_cable_means_link_local_only() {
+        let a = |s: &str, prefix| IfAddr {
+            ip: s.parse().unwrap(),
+            prefix,
+        };
+        let ll4 = a("169.254.10.1", 16);
+        let ll6 = a("fe80::1c2b:3aff:fe4d:5e6f", 64);
+        // Two computers on one Ethernet cable: self-assigned addresses only.
+        assert_eq!(direct_cable(&[ll4]), Some(Ok(())));
+        assert_eq!(direct_cable(&[ll6, ll4]), Some(Ok(())));
+        // A network: DHCP or a router gave a routable address.
+        assert_eq!(direct_cable(&[a("192.168.1.20", 24), ll6]), None);
+        assert_eq!(direct_cable(&[a("10.0.0.5", 8)]), None);
+        // IPv6-only network (no DHCPv4, so 169.254 appears too): not direct.
+        for routable in ["2001:db8::5", "fd12:3456::5", "192.168.1.20"] {
+            let r = a(routable, 64);
+            assert_eq!(direct_cable(&[ll4, ll6, r]), Some(Err(r.ip)), "{routable}");
+        }
+        // No address yet, or IPv6 link-local only (DHCP may still answer).
+        assert_eq!(direct_cable(&[]), None);
+        assert_eq!(direct_cable(&[ll6]), None);
     }
 
     #[test]

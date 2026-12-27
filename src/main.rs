@@ -363,7 +363,7 @@ fn cmd_interfaces(all: bool) -> Result<()> {
         }
         let mark = match it.kind {
             Kind::Thunderbolt => "TB",
-            Kind::Possible => "? ",
+            Kind::Direct => "DC",
             Kind::Other => "  ",
         };
         let state = match (it.up, it.running) {
@@ -387,11 +387,11 @@ fn cmd_interfaces(all: bool) -> Result<()> {
             println!("     {}/{}", a.ip, a.prefix);
         }
     }
-    println!("\nTB = Thunderbolt/USB4 link   ? = possible (link-local IPv4, not Wi-Fi)");
+    println!("\nTB = Thunderbolt/USB4 link   DC = direct cable such as Ethernet (wired, link-local addresses only)");
     Ok(())
 }
 
-/// Interfaces to announce / listen on: the Thunderbolt candidates, or
+/// Interfaces to announce / listen on: the cable links, or
 /// (fallback) every up, multicast-capable, non-virtual interface.
 pub(crate) fn beacon_ifaces(fallback_all: bool) -> Vec<Iface> {
     let c = netif::candidates().unwrap_or_default();
@@ -734,7 +734,7 @@ where
                 .count()
         };
         if scan() == 0 {
-            logln("no Thunderbolt/USB4 network interface with an address yet; waiting (use --any to listen everywhere)".into());
+            logln("no cable link (Thunderbolt/USB4 or direct Ethernet) with an address yet; waiting (use --any to listen everywhere)".into());
         }
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));

@@ -821,6 +821,13 @@ impl Server {
         }
     }
 
+    /// Bytes the running transfers have written to disk so far.
+    #[cfg(test)]
+    pub(crate) fn written(&self) -> u64 {
+        let ss = self.sessions.lock().unwrap();
+        ss.values().map(|s| s.bytes.load(Ordering::Relaxed)).sum()
+    }
+
     /// The staging folder for incoming files.
     pub fn stage_dir(&self) -> &Path {
         &self.stage

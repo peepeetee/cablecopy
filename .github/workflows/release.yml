@@ -98,6 +98,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -110,7 +111,9 @@ jobs:
         run: |
           cd dist
           sha256sum usb4xfer-* > SHA256SUMS
-          cat > ../notes.md <<'EOF'
+          # This version's section of CHANGELOG.md, then the fixed notes.
+          awk -v t="## $TAG" '$0==t{f=1;next} /^## /{f=0} f' ../CHANGELOG.md > ../notes.md
+          cat >> ../notes.md <<'EOF'
           Proof of concept, tested on one Apple silicon Mac ↔ Windows 11 pair. The Intel Mac and Linux builds have not been tried on a real cable yet.
 
           | System | File |

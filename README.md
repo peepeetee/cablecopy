@@ -4,7 +4,7 @@ Fast file transfer between two computers over a USB4 / Thunderbolt cable.
 
 It works between macOS and Windows 11. Linux builds exist but have not been tried on a real cable yet. One binary, no installer, no account.
 
-Status: proof of concept (v0.2.0-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
+Status: proof of concept (v0.2.1-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
 
 ![usb4xfer app: a paired Windows PC on the cable, an 8 GiB encrypted send in progress](docs/app.png)
 

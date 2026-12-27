@@ -1,6 +1,6 @@
 [package]
 name = "usb4xfer"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Fast file transfer over a USB4 / Thunderbolt cable (host-to-host IP link; macOS, Windows, Linux)"

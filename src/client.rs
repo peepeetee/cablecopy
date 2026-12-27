@@ -924,20 +924,31 @@ mod tests {
     use std::io::{self, Write};
     use std::net::{SocketAddr, TcpListener};
 
-    /// Receiver address -> (chunk writes that still succeed, failures after
-    /// that).
-    static FAULTS: Mutex<Option<HashMap<SocketAddr, (usize, usize)>>> = Mutex::new(None);
+    /// Chunk writes that still succeed, failures after that, the receiver.
+    type Fault = (usize, usize, Arc<Server>);
+
+    /// By receiver address.
+    static FAULTS: Mutex<Option<HashMap<SocketAddr, Fault>>> = Mutex::new(None);
 
     /// Fail like macOS does: part of the data goes out, then ENOBUFS.
     pub(super) fn fail_write(c: &mut Conn, data: &[u8]) -> io::Result<()> {
         let peer = c.tcp.peer_addr()?;
         {
             let mut f = FAULTS.lock().unwrap();
-            let Some((ok, fail)) = f.as_mut().and_then(|m| m.get_mut(&peer)) else {
+            let Some((ok, fail, srv)) = f.as_mut().and_then(|m| m.get_mut(&peer)) else {
                 return Ok(());
             };
             if *ok > 0 {
                 *ok -= 1;
+                if *ok == 0 {
+                    // The receiver only keeps what it has on disk when the
+                    // connection drops, and a slow disk may have nothing
+                    // yet. The lock holds back the other streams' failures.
+                    let t0 = Instant::now();
+                    while srv.written() < 1 << 20 && t0.elapsed() < Duration::from_secs(10) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 return Ok(());
             }
             if *fail == 0 {
@@ -978,12 +989,13 @@ mod tests {
         .unwrap();
         let ln = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = ln.local_addr().unwrap();
-        std::thread::spawn(move || srv.serve(ln));
+        let rx = srv.clone();
+        std::thread::spawn(move || rx.serve(ln));
         FAULTS
             .lock()
             .unwrap()
             .get_or_insert_default()
-            .insert(addr, (ok, fail));
+            .insert(addr, (ok, fail, srv));
         let mut o = SendOptions::new(addr.to_string());
         o.chunk_size = 1 << 20;
         let r = send(&o, &[tree]);

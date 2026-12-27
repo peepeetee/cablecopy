@@ -604,7 +604,14 @@ fn collect_rejects_nothing_and_skips_symlinks() {
 /// have gone from the client to the server. With `close_server_side`, the
 /// receiver sees the connections close (sender killed); without, they just
 /// go quiet (cable pulled) and only the sender notices.
-fn cutting_proxy(target: String, limit: u64, close_server_side: bool) -> String {
+///
+/// The receiver keeps what it has on disk at the cut, and a slow disk may
+/// have nothing yet, so the cut waits until `srv` has written 3 chunks.
+/// The sender can meanwhile finish into the socket buffers; its Done (the
+/// only thing the control connection, the first one, sends once the data
+/// connections are open) never gets through.
+fn cutting_proxy(srv: &Server, target: String, limit: u64, close_server_side: bool) -> String {
+    let stage = srv.stage_dir().to_path_buf();
     use std::net::{Shutdown, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Mutex;
@@ -615,7 +622,7 @@ fn cutting_proxy(target: String, limit: u64, close_server_side: bool) -> String 
     let clients: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
     let servers: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
     std::thread::spawn(move || {
-        for c in ln.incoming() {
+        for (i, c) in ln.incoming().enumerate() {
             let Ok(c) = c else { return };
             if cut.load(Ordering::SeqCst) {
                 continue;
@@ -629,7 +636,7 @@ fn cutting_proxy(target: String, limit: u64, close_server_side: bool) -> String 
             });
             let (total, cut, clients, servers) =
                 (total.clone(), cut.clone(), clients.clone(), servers.clone());
-            let (mut c_rd, mut s_wr) = (c, s);
+            let (mut c_rd, mut s_wr, stage) = (c, s, stage.clone());
             std::thread::spawn(move || {
                 let mut buf = vec![0u8; 64 << 10];
                 loop {
@@ -641,12 +648,17 @@ fn cutting_proxy(target: String, limit: u64, close_server_side: bool) -> String 
                         Ok(n) => n,
                     };
                     // Nothing read after the cut gets through.
-                    if cut.load(Ordering::SeqCst) || s_wr.write_all(&buf[..n]).is_err() {
+                    let done = i == 0 && clients.lock().unwrap().len() > 1;
+                    if done || cut.load(Ordering::SeqCst) || s_wr.write_all(&buf[..n]).is_err() {
                         break;
                     }
                     if total.fetch_add(n as u64, Ordering::SeqCst) + n as u64 >= limit
                         && !cut.swap(true, Ordering::SeqCst)
                     {
+                        let t0 = Instant::now();
+                        while chunks_on_disk(&stage) < 3 && t0.elapsed() < Duration::from_secs(20) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
                         // The sender sees its connections closed (FIN).
                         for x in clients.lock().unwrap().iter() {
                             let _ = x.shutdown(Shutdown::Write);
@@ -671,6 +683,28 @@ fn cutting_proxy(target: String, limit: u64, close_server_side: bool) -> String 
         }
     });
     addr
+}
+
+/// Whole 1 MiB chunks written to the partial files in `stage`. The test data
+/// is random, so a chunk ending in zeros was not written yet.
+fn chunks_on_disk(stage: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(stage) else {
+        return 0;
+    };
+    let mut n = 0;
+    for p in rd.flatten().map(|e| e.path()) {
+        if p.extension().is_none_or(|x| x != "part") {
+            continue;
+        }
+        let Ok(f) = File::open(&p) else { continue };
+        let len = f.metadata().map_or(0, |m| m.len());
+        for c in 1..=len >> 20 {
+            let mut end = [0u8; 8];
+            let got = cablecopy::util::read_full_at(&f, &mut end, (c << 20) - 8);
+            n += usize::from(got.is_ok() && end != [0; 8]);
+        }
+    }
+    n
 }
 
 fn stage_files(srv: &Server, ext: &str) -> Vec<PathBuf> {
@@ -726,7 +760,7 @@ fn resume_after_cut() {
     let tree = src.path().join("tree");
     let total = resume_tree(&tree);
     let (srv, addr, _keep) = start_server();
-    let mut o = SendOptions::new(cutting_proxy(addr.clone(), 20 << 20, true));
+    let mut o = SendOptions::new(cutting_proxy(&srv, addr.clone(), 20 << 20, true));
     o.chunk_size = 1 << 20;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     wait_for_sidecars(&srv);
@@ -774,7 +808,7 @@ fn resumes_partials_of_the_former_name() {
     let tree = src.path().join("tree");
     let total = resume_tree(&tree);
     let (srv, addr, _keep) = start_server();
-    let mut o = SendOptions::new(cutting_proxy(addr.clone(), 20 << 20, true));
+    let mut o = SendOptions::new(cutting_proxy(&srv, addr.clone(), 20 << 20, true));
     o.chunk_size = 1 << 20;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     wait_for_sidecars(&srv);
@@ -818,7 +852,7 @@ fn cut_transfer_leaves_no_claimed_folder() {
     resume_tree(&tree);
     let (srv, addr, _keep) = start_server();
     client::send(&SendOptions::new(&addr), std::slice::from_ref(&tree)).unwrap();
-    let mut o = SendOptions::new(cutting_proxy(addr.clone(), 30 << 20, true));
+    let mut o = SendOptions::new(cutting_proxy(&srv, addr.clone(), 30 << 20, true));
     o.chunk_size = 1 << 20;
     o.streams = 1;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
@@ -847,7 +881,7 @@ fn resume_takes_over_stale_session() {
     let tree = src.path().join("tree");
     let total = resume_tree(&tree);
     let (srv, addr, _keep) = start_server();
-    let mut o = SendOptions::new(cutting_proxy(addr.clone(), 24 << 20, false));
+    let mut o = SendOptions::new(cutting_proxy(&srv, addr.clone(), 24 << 20, false));
     o.chunk_size = 1 << 20;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     std::thread::sleep(Duration::from_millis(300));
@@ -873,7 +907,7 @@ fn partials_expire_and_need_the_same_file() {
     let tree = src.path().join("tree");
     resume_tree(&tree);
     let (srv, addr, _keep) = start_server();
-    let mut o = SendOptions::new(cutting_proxy(addr.clone(), 20 << 20, true));
+    let mut o = SendOptions::new(cutting_proxy(&srv, addr.clone(), 20 << 20, true));
     o.chunk_size = 1 << 20;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     wait_for_sidecars(&srv);

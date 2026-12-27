@@ -40,7 +40,9 @@ chmod +x usb4xfer-darwin-arm64
 xattr -c usb4xfer-darwin-arm64
 ```
 
-On Windows, SmartScreen warns on the first start: "More info", then "Run anyway".
+On Windows, SmartScreen warns on the first start: "More info", then "Run anyway". PowerShell needs `.\` in front of a program in the current folder: `.\usb4xfer-windows-amd64.exe`.
+
+`SHA256SUMS` in the release has the checksums (`shasum -a 256 FILE` on macOS, `sha256sum FILE` on Linux, `Get-FileHash FILE` in PowerShell).
 
 To build it yourself, with Rust (stable, from [rustup](https://rustup.rs)):
 
@@ -75,7 +77,7 @@ usb4xfer send secret.zip --encrypt       # AES-256-GCM
 usb4xfer bench --size 16GiB              # memory to memory, no disk
 ```
 
-- Folders keep their structure. Nothing is overwritten unless asked: an item that is already there is saved as `name (1)`. On the receiver, `--on-exist skip` skips identical files and `--on-exist overwrite` replaces them.
+- Folders keep their structure. Nothing is overwritten unless asked: an item that is already there is saved as `name (1)`. `--on-exist skip` skips identical files and `--on-exist overwrite` replaces them. Both `serve` and `send` take it, and a receiver only overwrites if it was started with overwrite itself.
 - Every chunk is hashed and checked. Files get their real name only once verified.
 - A send that was cut off resumes when the same `send` is run again.
 - A receiver only accepts paired senders, unless started with `--open`.

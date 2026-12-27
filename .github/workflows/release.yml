@@ -1,8 +1,11 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds the binaries and publishes a GitHub release.
+# Builds the binaries and publishes a GitHub release for the version in
+# Cargo.toml. Runs when the `release` branch is pushed (the release gets the
+# tag v<version> on that commit), or when a tag like v0.2.0 is pushed.
 on:
   push:
+    branches: [release]
     tags: ["v*"]
 
 env:
@@ -10,8 +13,29 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$tag" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME, Cargo.toml $tag"; exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists: raise the version in Cargo.toml"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
     name: build (${{ matrix.name }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -45,11 +69,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
-      - name: tag matches Cargo.toml
-        shell: bash
-        run: |
-          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $v"; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -74,7 +93,7 @@ jobs:
 
   publish:
     name: publish the release
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -87,6 +106,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           cd dist
           sha256sum usb4xfer-* > SHA256SUMS
@@ -112,4 +132,4 @@ jobs:
 
           Then follow the Usage section of the README. `SHA256SUMS` has the checksums.
           EOF
-          gh release create "$GITHUB_REF_NAME" --title "usb4xfer $GITHUB_REF_NAME (proof of concept)" --notes-file ../notes.md --verify-tag usb4xfer-* SHA256SUMS
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "usb4xfer $TAG (proof of concept)" --notes-file ../notes.md usb4xfer-* SHA256SUMS

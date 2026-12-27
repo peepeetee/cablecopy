@@ -29,6 +29,8 @@ and macOS (arm64) as downloadable artifacts.
 
 ## Releases
 
-Pushing a tag that matches the version in `Cargo.toml` (for example `v0.2.0`)
-runs `.github/workflows/release.yml`: it builds the five binaries on GitHub's
-machines and publishes them as a GitHub release with a `SHA256SUMS` file.
+Raise the version in `Cargo.toml`, then push that commit to the `release`
+branch (`git push origin main:release`). `.github/workflows/release.yml`
+builds the five binaries on GitHub's machines and publishes them as a GitHub
+release tagged `v<version>`, with a `SHA256SUMS` file. Pushing a tag such as
+`v0.2.0` does the same.

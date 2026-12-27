@@ -4,7 +4,7 @@ Fast file transfer between two computers over a USB4 / Thunderbolt cable.
 
 It works between macOS and Windows 11. Linux builds exist but have not been tried on a real cable yet. One binary, no installer, no account.
 
-Status: proof of concept (v0.2.0-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned and there are no release downloads yet. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
+Status: proof of concept (v0.2.0-poc), tested on one Mac ↔ Windows pair. The binaries are unsigned. What works, the measurements and the known limits are in [STATUS.md](STATUS.md).
 
 ![usb4xfer app: a paired Windows PC on the cable, an 8 GiB encrypted send in progress](docs/app.png)
 
@@ -21,17 +21,34 @@ ASUS GU605CM (Windows 11) ↔ MacBook Pro (M1 Max), one cable, Mac bridge MTU 90
 
 Mac → PC stops at about 10 Gb/s because the Windows USB4 network driver receives on one core.
 
-## Build
+## Install
 
-Needs Rust (stable, from [rustup](https://rustup.rs)).
+Download the binary for your system from the [latest release](https://github.com/peepeetee/usb4xfer/releases/latest) and put it anywhere:
+
+| System | File |
+|---|---|
+| Windows 11 (x64) | `usb4xfer-windows-amd64.exe` |
+| macOS (Apple silicon) | `usb4xfer-darwin-arm64` |
+| macOS (Intel) | `usb4xfer-darwin-amd64` |
+| Linux (x86_64) | `usb4xfer-linux-amd64` |
+| Linux (arm64) | `usb4xfer-linux-arm64` |
+
+The commands below call it `usb4xfer`, so rename it or type the full name. On macOS and Linux, make it runnable first, and on macOS clear the download flag:
 
 ```
-git clone https://github.com/peepeetee/usb4xfer
-cd usb4xfer
+chmod +x usb4xfer-darwin-arm64
+xattr -c usb4xfer-darwin-arm64
+```
+
+On Windows, SmartScreen warns on the first start: "More info", then "Run anyway".
+
+To build it yourself, with Rust (stable, from [rustup](https://rustup.rs)):
+
+```
 cargo build --release          # -> target/release/usb4xfer (usb4xfer.exe on Windows)
 ```
 
-Cross-building the Windows and Linux binaries from a Mac: [docs/build.md](docs/build.md).
+Cross-building and how releases are made: [docs/build.md](docs/build.md).
 
 ## Usage
 

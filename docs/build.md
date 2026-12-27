@@ -26,3 +26,9 @@ CI (GitHub Actions, `.github/workflows/ci.yml`) runs `cargo fmt --check`,
 clippy with `-D warnings` and the tests on Ubuntu, Windows and macOS on
 every push, then builds release binaries for Linux (x86_64 musl), Windows
 and macOS (arm64) as downloadable artifacts.
+
+## Releases
+
+Pushing a tag that matches the version in `Cargo.toml` (for example `v0.2.0`)
+runs `.github/workflows/release.yml`: it builds the five binaries on GitHub's
+machines and publishes them as a GitHub release with a `SHA256SUMS` file.

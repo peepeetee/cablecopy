@@ -45,6 +45,9 @@ pub const HELLO_LEN: usize = 4 + 2 + 1 + 16;
 pub const CHUNK_HEADER_LEN: usize = 4 + 8 + 8;
 /// Bound for JSON control frames (manifests of many files).
 pub const MAX_CONTROL_LEN: u32 = 256 << 20;
+/// Bound for handshake and pairing frames, which are read before the other
+/// side has proved who it is.
+pub const MAX_AUTH_LEN: u32 = 16 << 10;
 /// Bound for chunk payloads accepted by a receiver.
 pub const MAX_CHUNK_LEN: u64 = 64 << 20;
 
@@ -236,7 +239,16 @@ pub fn write_json<T: Serialize>(w: &mut impl Write, typ: u8, v: &T) -> Result<()
 /// Read a control frame of the expected type. An Error frame becomes
 /// [`ProtoError::Remote`].
 pub fn read_json<T: DeserializeOwned>(r: &mut impl Read, want: u8) -> Result<T, ProtoError> {
-    let (typ, p) = read_frame(r, MAX_CONTROL_LEN)?;
+    read_json_max(r, want, MAX_CONTROL_LEN)
+}
+
+/// [`read_json`], refusing payloads larger than `max`.
+pub fn read_json_max<T: DeserializeOwned>(
+    r: &mut impl Read,
+    want: u8,
+    max: u32,
+) -> Result<T, ProtoError> {
+    let (typ, p) = read_frame(r, max)?;
     if typ == FRAME_ERROR {
         let msg = serde_json::from_slice::<ErrorMsg>(&p)
             .map(|e| e.message)

@@ -8,7 +8,8 @@ copied on first use). `cablecopy pair` on one machine shows a 6-digit
 code; `cablecopy pair --to auto` on the other asks for it. The code goes
 through SPAKE2 (a password-authenticated key exchange: someone watching the
 cable learns nothing about the code, and someone actively attacking gets one
-guess per attempt; the pairing stops after 3 wrong codes), and the resulting
+guess per attempt; the pairing stops after 3 wrong codes, however many
+connections try at once), and the resulting
 key authenticates both identities, which each side stores in `peers.json`.
 `cablecopy pair --list` shows the key fingerprints to compare;
 `--forget NAME` removes a machine. A running `serve` re-reads `peers.json`

@@ -61,6 +61,18 @@ Not checked: clicking, drag and drop and uploads in a real browser window;
 the Gatekeeper and SmartScreen warnings on a browser download; `setup` on a
 PC without the firewall rules; the Intel Mac and Linux builds.
 
+## Unpaired senders (2026-12-27)
+
+Checked on Linux over loopback, not over the cable: the published v0.3.0
+receiver and a `send` whose own pairing check was defeated by adding the
+receiver to its `peers.json`. The receiver refused it ("this receiver is
+not paired with the sender") and wrote no file. `tests/auth.rs` covers more
+ways in: a paired identity without its key, a replayed handshake, no
+authentication, on control and data connections.
+
+Found on the way and fixed after v0.3.0: many pairing connections opened at
+once each got a guess at the code, past the limit of 3.
+
 ## v0.3.0 release check (2026-12-27)
 
 The published v0.3.0 files, built on the Mac (macOS, Linux) and the PC

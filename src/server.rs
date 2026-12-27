@@ -695,40 +695,55 @@ impl Server {
                 None => String::new(),
             }
         };
+        let not_waiting = || {
+            format!(
+                "{} is not waiting to pair: run `cablecopy pair` there first (it shows the code to type here)",
+                self.hostname
+            )
+        };
         if code.is_empty() {
-            send_error(
-                &mut c,
-                &format!(
-                    "{} is not waiting to pair: run `cablecopy pair` there first (it shows the code to type here)",
-                    self.hostname
-                ),
-            );
+            send_error(&mut c, &not_waiting());
             return close_after_error(c);
         }
-        match pair_server(&mut c, auth, &code, &self.hostname) {
+        // The window is checked again, under its lock, when a guess is
+        // judged: other connections may have used up the guesses, or paired,
+        // since this one started. A right guess takes the window.
+        let mut won = None;
+        let r = pair_server(&mut c, auth, &code, &self.hostname, |ok| {
+            let mut p = self.pairing.lock().unwrap();
+            let Some(mut w) = p.take_if(|w| w.code == code && w.until > Instant::now()) else {
+                return Err(not_waiting());
+            };
+            if ok {
+                won = Some(w);
+                return Ok(());
+            }
+            w.fails += 1;
+            if w.fails >= PAIR_MAX_FAILS {
+                let _ = w.done.send(Err(format!(
+                    "{PAIR_MAX_FAILS} wrong codes: pairing stopped (run it again for a new code)"
+                )));
+            } else {
+                *p = Some(w);
+            }
+            Ok(())
+        });
+        match r {
             Ok(rec) => {
                 self.log(format!(
                     "{peer}: paired with {} (key {})",
                     rec.name,
                     crate::auth::fingerprint(&rec.id_bytes().unwrap_or_default())
                 ));
-                if let Some(w) = self.pairing.lock().unwrap().take() {
+                if let Some(w) = won {
                     let _ = w.done.send(Ok(rec));
                 }
             }
-            Err((msg, wrong)) => {
+            Err(msg) => {
                 self.log(format!("{peer}: {msg}"));
-                if wrong {
-                    let mut p = self.pairing.lock().unwrap();
-                    if let Some(w) = p.as_mut() {
-                        w.fails += 1;
-                        if w.fails >= PAIR_MAX_FAILS {
-                            let _ = w.done.send(Err(format!(
-                                "{PAIR_MAX_FAILS} wrong codes: pairing stopped (run it again for a new code)"
-                            )));
-                            *p = None;
-                        }
-                    }
+                // The right code, but the connection broke: let it try again.
+                if let Some(w) = won {
+                    self.pairing.lock().unwrap().get_or_insert(w);
                 }
             }
         }
@@ -758,7 +773,8 @@ impl Server {
         };
         match typ {
             FRAME_AUTH => {
-                let m: crate::auth::AuthMsg = match read_json(&mut c, FRAME_AUTH) {
+                let m: crate::auth::AuthMsg = match read_json_max(&mut c, FRAME_AUTH, MAX_AUTH_LEN)
+                {
                     Ok(m) => m,
                     Err(e) => {
                         self.log(format!("{peer}: handshake: {e}"));

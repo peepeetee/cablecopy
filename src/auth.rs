@@ -785,16 +785,18 @@ pub fn pair_client(
 }
 
 /// Receiver side of pairing: `code` is the one shown on this machine.
-/// `Err((msg, wrong_code))`.
+/// `decide` is told whether the sender proved it knows the code, before the
+/// sender learns it, and has the last word: its error is sent instead.
 pub fn pair_server(
     c: &mut impl ReadWrite,
     auth: &Auth,
     code: &str,
     my_name: &str,
-) -> Result<PeerRec, (String, bool)> {
-    let e = |e: ProtoError| (format!("pairing: {e}"), false);
-    let m: PairMsg = read_json(c, FRAME_PAIR).map_err(e)?;
-    let out_a = unhex(&m.msg).ok_or(("pairing: bad message".to_string(), false))?;
+    decide: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<PeerRec, String> {
+    let e = |e: ProtoError| format!("pairing: {e}");
+    let m: PairMsg = read_json_max(c, FRAME_PAIR, MAX_AUTH_LEN).map_err(e)?;
+    let out_a = unhex(&m.msg).ok_or("pairing: bad message")?;
     let (st, out_b) = Spake::start_b(
         &spake2::Password::new(norm_code(code).as_bytes()),
         &spake2::Identity::new(PAIR_ID_A),
@@ -802,7 +804,7 @@ pub fn pair_server(
     );
     let key = st
         .finish(&out_a)
-        .map_err(|_| ("pairing: bad message".to_string(), false))?;
+        .map_err(|_| "pairing: bad message".to_string())?;
     write_json(
         c,
         FRAME_PAIR,
@@ -813,12 +815,18 @@ pub fn pair_server(
         },
     )
     .map_err(e)?;
-    let m2: PairMsg = read_json(c, FRAME_PAIR).map_err(e)?;
-    let c_id = unhex32(&m2.id).ok_or(("pairing: bad identity".to_string(), false))?;
-    let cmac = unhex(&m2.mac).ok_or(("pairing: bad confirmation".to_string(), false))?;
-    if !mac_ok(&key, b"sender", &out_a, &out_b, &[&c_id], &cmac) {
-        proto::send_error(c, "wrong pairing code");
-        return Err(("wrong pairing code".into(), true));
+    let m2: PairMsg = read_json_max(c, FRAME_PAIR, MAX_AUTH_LEN).map_err(e)?;
+    let c_id = unhex32(&m2.id).ok_or("pairing: bad identity")?;
+    let cmac = unhex(&m2.mac).ok_or("pairing: bad confirmation")?;
+    let ok = mac_ok(&key, b"sender", &out_a, &out_b, &[&c_id], &cmac);
+    let verdict = decide(ok).and(if ok {
+        Ok(())
+    } else {
+        Err("wrong pairing code".to_string())
+    });
+    if let Err(why) = verdict {
+        proto::send_error(c, &why);
+        return Err(why);
     }
     let mac = confirm(&key, b"receiver", &out_a, &out_b, &[&auth.id, &c_id]);
     write_json(
@@ -832,7 +840,7 @@ pub fn pair_server(
     )
     .map_err(e)?;
     auth.add_peer(&m.name, &c_id)
-        .map_err(|err| (format!("saving peer: {err}"), false))
+        .map_err(|err| format!("saving peer: {err}"))
 }
 
 /// Read + Write (a TcpStream or a [`Conn`]).
@@ -986,7 +994,7 @@ mod tests {
             let (mut a, mut b) = pipe();
             let (srv_id, cli_id) = (srv.id, cli.id);
             let t = std::thread::spawn(move || {
-                let r = pair_server(&mut b, &srv, "123 456", "mac");
+                let r = pair_server(&mut b, &srv, "123 456", "mac", |_| Ok(()));
                 (r, srv.peers())
             });
             let r = pair_client(&mut a, &cli, given, "pc");
@@ -998,7 +1006,7 @@ mod tests {
                 assert_eq!(cli.peers()[0].name, "mac");
             } else {
                 assert!(r.unwrap_err().contains("wrong pairing code"));
-                assert!(sr.unwrap_err().1, "wrong code not flagged");
+                assert!(sr.unwrap_err().contains("wrong pairing code"));
                 assert!(speers.is_empty() && cli.peers().is_empty());
             }
         }

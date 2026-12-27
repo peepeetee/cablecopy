@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- Security: the limit of 3 wrong pairing codes now also holds for connections opened at the same time. Before, a machine on the cable could open many connections while `cablecopy pair` was waiting and get one guess at the 6-digit code on each.
+- The receiver reads at most 16 KiB from a sender that has not authenticated yet (was 256 MiB).
+- New tests: a sender that skips its own pairing check is refused by the receiver, on every connection type, and nothing is written.
+
 ## v0.3.0
 
 - Renamed from usb4xfer to cablecopy. The config folder, pairings, partial files, `USB4XFER_*` variables and firewall rules of usb4xfer (and tbxfer) carry over. On Windows, run `cablecopy setup` once to rename the firewall rules.

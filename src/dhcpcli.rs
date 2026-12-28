@@ -167,6 +167,8 @@ fn accept(ln: &TcpListener, token: &str, wait: Duration) -> Result<BufReader<Tcp
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
+        // The helper ends when this closes, not when a program we start does.
+        cablecopy::connect::keep_from_children(&s);
         s.set_nonblocking(false)?;
         s.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut r = BufReader::new(s);

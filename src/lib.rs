@@ -14,8 +14,10 @@
 //! Public License for more details: <https://www.gnu.org/licenses/>.
 
 pub mod auth;
+pub mod cabledhcp;
 pub mod client;
 pub mod connect;
+pub mod dhcp;
 pub mod discovery;
 pub mod dropped;
 pub mod netif;

@@ -3,7 +3,7 @@
 //!
 //! Windows: shows a UAC prompt, then adds inbound firewall rules for TCP
 //! (transfers), UDP (discovery) and TCP for `cablecopy web` limited to link-local peers
-//! (169.254.0.0/16, fe80::/10), and marks the USB4/Thunderbolt network as
+//! (169.254.0.0/16, fe80::/10) and the addresses of `web --dhcp`, and marks the USB4/Thunderbolt network as
 //! Private. macOS: checks the application firewall and the Thunderbolt Bridge
 //! service, and fixes them through the standard admin password dialog only if
 //! needed.
@@ -11,8 +11,13 @@
 use anyhow::{bail, Result};
 use std::process::Command;
 
-/// Link-local ranges the firewall rules are limited to.
-pub const REMOTE_SCOPE: &str = "169.254.0.0/16,fe80::/10";
+/// What the firewall rules are limited to: the link-local ranges and the
+/// few addresses that `web --dhcp` gives out ([`cablecopy::dhcp::HOST_IPS`]).
+pub const REMOTE_SCOPE: &str =
+    "169.254.0.0/16,fe80::/10,192.168.67.0/30,172.16.67.0/30,10.67.67.0/30";
+/// Made by `web --dhcp` while it runs; removed by it, or here if it was
+/// killed.
+pub const RULE_DHCP: &str = "cablecopy-dhcp";
 pub const RULE_TCP: &str = "cablecopy";
 pub const RULE_UDP: &str = "cablecopy-discovery";
 pub const RULE_WEB: &str = "cablecopy-web";
@@ -88,7 +93,7 @@ pub fn short_port_allowed() -> bool {
 pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> String {
     let udp = crate::discovery_port(port);
     let mut s = String::from("$ErrorActionPreference = 'Continue'\n");
-    for r in [RULE_TCP, RULE_UDP, RULE_WEB, RULE_WEB80]
+    for r in [RULE_TCP, RULE_UDP, RULE_WEB, RULE_WEB80, RULE_DHCP]
         .iter()
         .chain(&OLD_RULES)
     {
@@ -119,16 +124,16 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
     s += &format!(
         "New-NetFirewallRule -DisplayName {tcp} -Description 'cablecopy file transfer over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {tcpn}: inbound TCP {port} from link-local peers'\n\
+         Write-Output 'added firewall rule {tcpn}: inbound TCP {port} from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {udpr} -Description 'cablecopy peer discovery' \
          -Direction Inbound -Action Allow -Protocol UDP -LocalPort {udp} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {udpn}: inbound UDP {udp} from link-local peers'\n\
+         Write-Output 'added firewall rule {udpn}: inbound UDP {udp} from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {webr} -Description 'cablecopy web: browser downloads over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from link-local peers'\n\
+         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {web80r} -Description 'cablecopy web: address without a port' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web80} -Program {exe} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from link-local peers'\n",
+         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from the other end of a cable'\n",
         web80 = cablecopy::web::SHORT_PORT,
         web80r = ps_quote(RULE_WEB80),
         web80n = RULE_WEB80,
@@ -182,7 +187,7 @@ fn is_windows_admin() -> bool {
         .unwrap_or(false)
 }
 
-fn run_powershell(script: &str) -> Result<String> {
+pub(crate) fn run_powershell(script: &str) -> Result<String> {
     let out = Command::new("powershell")
         .args([
             "-NoProfile",
@@ -628,7 +633,7 @@ pub fn linux_plan(
     (notes, cmds)
 }
 
-fn have(cmd: &str) -> bool {
+pub(crate) fn have(cmd: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
@@ -694,13 +699,13 @@ fn setup_linux(o: &Opts) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn unsafe_geteuid() -> u32 {
+pub(crate) fn unsafe_geteuid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
 
 #[cfg(not(unix))]
-fn unsafe_geteuid() -> u32 {
+pub(crate) fn unsafe_geteuid() -> u32 {
     1
 }
 
@@ -789,10 +794,19 @@ mod tests {
     }
 
     #[test]
+    fn rules_cover_the_dhcp_addresses() {
+        for ip in cablecopy::dhcp::HOST_IPS {
+            let net = std::net::Ipv4Addr::from(u32::from(ip) & !3);
+            let scope = format!("{net}/{}", cablecopy::dhcp::PREFIX);
+            assert!(REMOTE_SCOPE.split(',').any(|s| s == scope), "{scope}");
+        }
+    }
+
+    #[test]
     fn windows_script_port_80_is_for_this_program() {
         let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
-            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
         ));
     }
 
@@ -800,13 +814,13 @@ mod tests {
     fn windows_script_scopes_rules_to_link_local() {
         let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
         ));
         assert!(s.contains(
-            "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
         ));
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
         ));
         assert!(s.contains("-NetworkCategory Private"));
         assert!(!s.contains("InterfaceMetric"));

@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- `cablecopy web --dhcp` (new, optional): on a direct cable, the address to open is always `http://192.168.67.1` and the other computer needs no setup. cablecopy gives it an address while it shares, only on that port and only if no DHCP server is there. Asks for administrator rights. See docs/browser-mode.md. Tested on virtual cables with the DHCP clients of Windows, macOS and Linux, not on a real cable yet.
+- On Windows, the firewall rules of `cablecopy setup` also accept the addresses `--dhcp` gives out (three blocks of four addresses).
+
 ## v0.5.0
 
 - Share page: folders can be downloaded without a .zip, right from the top of the page: with a command to paste on the other computer, which keeps the subfolders (PowerShell on Windows, `curl` and `tar` elsewhere), or file by file.

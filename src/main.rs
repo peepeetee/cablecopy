@@ -2,6 +2,7 @@
 //! cablecopy command-line interface.
 
 mod app;
+mod dhcpcli;
 mod doctor;
 mod setup;
 mod webcli;
@@ -149,7 +150,21 @@ enum Cmd {
         /// Listen on this address only (e.g. 127.0.0.1)
         #[arg(long)]
         bind: Option<String>,
+        /// Give the other computer an address, so that the one to open is
+        /// always the same: http://192.168.67.1, or the first free one of
+        /// 172.16.67.1 and 10.67.67.1, or your own (--dhcp=ADDRESS). Only on
+        /// a cable with no network behind it; needs an administrator
+        #[arg(long, value_name = "ADDRESS", num_args = 0..=1, require_equals = true,
+              value_parser = cablecopy::dhcp::parse_host, conflicts_with_all = ["any", "bind"])]
+        dhcp: Option<Option<std::net::Ipv4Addr>>,
+        /// The network port --dhcp uses, by its name in `cablecopy
+        /// interfaces` [default: the one with a cable and no network]
+        #[arg(long, value_name = "NAME", requires = "dhcp")]
+        dhcp_port: Option<String>,
     },
+    /// Internal: the part of `web --dhcp` that needs an administrator
+    #[command(hide = true)]
+    DhcpHelper(dhcpcli::HelperArgs),
     /// Find receivers on the Thunderbolt link
     Peers {
         /// Seconds to listen
@@ -306,6 +321,8 @@ fn main() {
             key,
             any,
             bind,
+            dhcp,
+            dhcp_port,
         } => webcli::cmd_web(webcli::WebArgs {
             paths,
             port,
@@ -316,7 +333,12 @@ fn main() {
             key,
             any,
             bind,
+            dhcp: dhcp.map(|address| dhcpcli::Wish {
+                address,
+                port: dhcp_port,
+            }),
         }),
+        Cmd::DhcpHelper(a) => dhcpcli::run_helper(a),
         Cmd::Peers { wait } => cmd_peers(Duration::from_secs_f64(wait)),
         Cmd::Send {
             paths,
@@ -393,7 +415,7 @@ fn cmd_interfaces(all: bool) -> Result<()> {
             println!("     {}/{}", a.ip, a.prefix);
         }
     }
-    println!("\nTB = Thunderbolt/USB4 link   DC = direct cable such as Ethernet (wired, link-local addresses only)");
+    println!("\nTB = Thunderbolt/USB4 link   DC = direct cable such as Ethernet (wired, no address of a network)");
     Ok(())
 }
 

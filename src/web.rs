@@ -970,11 +970,10 @@ impl WebServer {
     /// reading the files through the browser on the other computer.
     fn open_to(&self, req: &Req, peer: &str, local: Option<IpAddr>) -> bool {
         self.open_on_cable()
-            && peer
-                .parse::<IpAddr>()
-                .is_ok_and(|p| crate::netif::is_link_local(&p))
             && local_host(req.header("host").unwrap_or(""))
-            && local.is_some_and(|l| !self.asks_key_at(&l))
+            && local
+                .zip(peer.parse().ok())
+                .is_some_and(|(l, p)| crate::netif::is_cable_peer(&l, &p) && !self.asks_key_at(&l))
     }
 
     /// Check a typed key, counting different wrong ones.
@@ -2585,6 +2584,23 @@ mod tests {
         assert!(!open("evil.com", "fe80::9", "fe80::1"));
         assert!(!open("pc.local", "fd00::9", "fe80::1"));
         assert!(!open("pc.local", "10.0.0.9", "169.254.1.2"));
+        // An address of `web --dhcp`: only if confirmed, and only for the
+        // computer at the other end.
+        for confirmed in [false, true] {
+            let mut g = srv.ifaces.lock().unwrap();
+            let i = &mut g.as_mut().unwrap().1[0];
+            let ip: std::net::Ipv4Addr = "192.168.67.1".parse().unwrap();
+            i.addrs = vec![IfAddr {
+                ip: ip.into(),
+                prefix: 30,
+            }];
+            i.cable_ip = confirmed.then_some(ip);
+            drop(g);
+            let ours = "192.168.67.1";
+            assert_eq!(open(ours, "192.168.67.2", ours), confirmed);
+            assert!(!open(ours, "192.168.1.9", ours));
+            assert!(!open("evil.com", "192.168.67.2", ours));
+        }
     }
 
     #[test]

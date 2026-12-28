@@ -47,7 +47,8 @@ computer could still talk to it, as it could run cablecopy itself.
 There it asks for no key, so anyone using the computer at the other end can
 download the shared files and upload; `--with-key` asks for one. Over anything
 else (`--any`, `--bind`, a port with a routable address) it always asks. The
-4-digit key allows ten wrong tries. Without a key the page answers only when
+4-digit key allows ten wrong tries. An address from `web --dhcp` counts as a
+direct cable only while the cablecopy that gave it out confirms it. Without a key the page answers only when
 asked for by IP address or `.local` name, so that a web site cannot read it
 through the other computer's browser (DNS rebinding). Do not run `serve --any --open` on a shared
 network.
@@ -58,6 +59,12 @@ is link-local (a direct Ethernet cable; [setup.md](setup.md#ethernet-cable)
 says how that is decided and where it can be wrong). Wi-Fi, VPNs and ports
 with an address from DHCP or a router are not used unless you pass `--any`
 or `--bind`.
+
+**`web --dhcp`.** A second process runs with administrator rights while
+sharing. It takes no commands from the first one: its settings are fixed at the
+start, and it ends when the first one does. It parses DHCP messages from the
+cable, adds and removes one address, and on Windows one group of firewall rules
+(`cablecopy-dhcp`: this program, that port). Only one device gets an address.
 
 Other known PoC limits: symlinks and special files are skipped by the sender;
 a pre-existing symlink inside the destination folder is followed.

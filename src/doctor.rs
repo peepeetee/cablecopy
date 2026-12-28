@@ -83,7 +83,7 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
             addrs.join(" ")
         );
         if it.kind == Kind::Direct && it.up && it.running {
-            c.ok(format!("{line} (direct cable: only link-local addresses)"));
+            c.ok(format!("{line} ({})", it.reason));
         } else if it.up && it.running {
             c.ok(line);
         } else if !it.members.is_empty() || !it.addrs.is_empty() {
@@ -889,7 +889,7 @@ fn firewall(c: &mut Checker, port: u16) {
                 c.hmm(format!(
                     "no firewall rule allows inbound {proto_name} {p} for cablecopy (the USB4 link is usually classed as a Public network)"
                 ));
-                c.info("run `cablecopy setup`: one UAC prompt adds link-local-only rules and sets the link to Private".into());
+                c.info("run `cablecopy setup`: one UAC prompt adds rules for the cable only and sets the link to Private".into());
             }
         }
     } else {

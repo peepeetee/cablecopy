@@ -135,12 +135,12 @@ pub fn same_subnet(a: &IpAddr, b: &IpAddr, prefix: u8) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
+pub(crate) fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
     s.bind_device_by_index_v4(std::num::NonZeroU32::new(ifindex))
 }
 
 #[cfg(windows)]
-fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
+pub(crate) fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IP_UNICAST_IF};
     // IPv4 takes the index in network byte order.
@@ -161,7 +161,7 @@ fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn pin_v4(_s: &Socket, _ifindex: u32) -> io::Result<()> {
+pub(crate) fn pin_v4(_s: &Socket, _ifindex: u32) -> io::Result<()> {
     Ok(()) // the source-address bind below does the work on Linux
 }
 

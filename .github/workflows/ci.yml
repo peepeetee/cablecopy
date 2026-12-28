@@ -136,7 +136,8 @@ jobs:
           function Share($set) { Invoke-RestMethod http://127.0.0.1:47000/api/share -Method Post -Headers @{ 'X-Token' = $t } -Body $set }
           function Urls { (Share '{}').links.url }
           Share '{"on":true}' | Out-Null
-          Wait-For 'the usual address' { (Urls) -match '^http://169\.254\.' }
+          # A virtual port only counts as a cable once it has an easy address.
+          Wait-For 'sharing, no address yet' { (Share '{}').on -and -not (Urls) }
           Share '{"easy":true}' | Out-Null
           Wait-For 'the easy address, without a port' { (Urls) -contains 'http://192.168.67.1' }
           Wait-For 'its page answers' { (Invoke-WebRequest http://192.168.67.1/ -SkipHttpErrorCheck).Content -match 'cablecopy' }
@@ -144,13 +145,11 @@ jobs:
           Share '{"easy":false}' | Out-Null
           Wait-For 'the easy address is gone' { -not (Get-NetIPAddress 192.168.67.1 -ErrorAction Ignore) }
           Wait-For 'its firewall rules too' { -not (Get-NetFirewallRule -DisplayName cablecopy-dhcp -ErrorAction Ignore) }
-          Wait-For 'the usual page answers again' {
-            $ip = (Get-NetIPAddress -InterfaceAlias 'vEthernet (cable)' -AddressFamily IPv4 -ErrorAction Ignore | Where-Object IPAddress -like '169.254.*').IPAddress
-            $url = (Urls) | Where-Object { $ip -and $_ -like "http://${ip}*" }
-            $url -and (Invoke-WebRequest $url -SkipHttpErrorCheck -TimeoutSec 3).Content -match 'cablecopy'
-          }
+          Wait-For 'and not shown any more' { -not (Urls) }
+          Wait-For 'the port has its usual address back' { Get-NetIPAddress -InterfaceAlias 'vEthernet (cable)' -AddressFamily IPv4 -ErrorAction Ignore | Where-Object IPAddress -like '169.254.*' }
           Share '{"easy":true}' | Out-Null
           Wait-For 'on again' { (Urls) -contains 'http://192.168.67.1' }
+          Wait-For 'the page answers at the address that came back' { (Invoke-WebRequest http://192.168.67.1/ -SkipHttpErrorCheck -TimeoutSec 3).Content -match 'cablecopy' }
           $a.Kill()
           Wait-For 'all cleaned up' { -not (Get-NetIPAddress 192.168.67.1 -ErrorAction Ignore) -and -not (Get-Process cablecopy -ErrorAction Ignore) }
 

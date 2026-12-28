@@ -245,6 +245,26 @@ pub fn keep_from_children(s: &TcpStream) {
     let _ = s;
 }
 
+/// Tells the other end that we are done when it is dropped, whoever has a
+/// copy of the connection: a program that is started just between `accept`
+/// and [`keep_from_children`] gets one all the same.
+pub struct SayEnd(Option<TcpStream>);
+
+impl SayEnd {
+    /// Keep it for as long as the connection is served.
+    pub fn of(s: &TcpStream) -> SayEnd {
+        SayEnd(s.try_clone().ok())
+    }
+}
+
+impl Drop for SayEnd {
+    fn drop(&mut self) {
+        if let Some(s) = &self.0 {
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        }
+    }
+}
+
 /// The first of `ports` that can be listened on at all of our addresses,
 /// which `addrs` lists for a port. The caller listens on it next; nothing
 /// keeps the port until then.
@@ -382,6 +402,22 @@ pub fn connect_any(targets: &[Target], timeout: Duration) -> io::Result<(TcpStre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_of_a_connection_does_not_keep_it_open() {
+        use std::io::{Read, Write};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut b, _) = l.accept().unwrap();
+        let _copy = b.try_clone().unwrap();
+        let end = SayEnd::of(&b);
+        b.write_all(b"done").unwrap();
+        drop((b, end));
+        a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut got = String::new();
+        a.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "done");
+    }
 
     #[test]
     fn a_started_program_does_not_hold_a_connection() {

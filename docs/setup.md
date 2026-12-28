@@ -65,7 +65,7 @@ not survive a reboot; the NetworkManager profile (`ethernet.mtu 9000`) does.
 
 ## Ethernet cable
 
-Tried between two Windows computers: finding each other, names and `web --dhcp`.
+Tried between two Windows computers: finding each other, names, `web --dhcp` and opening the share page.
 No file transfers over a real Ethernet cable yet.
 
 Join the two computers with one Ethernet cable, with no router or switch in

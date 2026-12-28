@@ -786,7 +786,7 @@ impl WebServer {
         self.open_on_cable
             && peer
                 .parse::<IpAddr>()
-                .is_ok_and(|p| crate::netif::is_link_local4(&p))
+                .is_ok_and(|p| crate::netif::is_link_local(&p))
             && local_host(req.header("host").unwrap_or(""))
             && local.is_some_and(|l| !self.asks_key_at(&l))
     }
@@ -2254,6 +2254,44 @@ mod tests {
         assert!(parse_key("abc").is_err());
         assert!(parse_key("no/slashes").is_err());
         assert!(parse_key("x".repeat(21).as_str()).is_err());
+    }
+
+    /// Over a cable no key is asked, by IPv4 or by IPv6 (a `.local` name
+    /// may resolve to either).
+    #[test]
+    fn cable_needs_no_key() {
+        use crate::netif::{IfAddr, Iface, Kind};
+        let srv = WebServer::new(WebConfig {
+            roots: vec![],
+            upload_dir: None,
+            key: "4071".into(),
+            open_on_cable: true,
+            apps: vec![],
+            from_app: false,
+            on_exist: OnExist::Rename,
+            log: Arc::new(|_| {}),
+        })
+        .unwrap();
+        let mut i = Iface::new("cable");
+        i.kind = Kind::Direct;
+        i.addrs = ["169.254.1.2", "fe80::1"]
+            .iter()
+            .map(|a| IfAddr {
+                ip: a.parse().unwrap(),
+                prefix: 16,
+            })
+            .collect();
+        *srv.ifaces.lock().unwrap() = Some((Instant::now(), vec![i]));
+        let open = |host: &str, peer: &str, local: &str| {
+            let raw = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            let req = read_request(&mut raw.as_bytes()).unwrap().unwrap();
+            srv.open_to(&req, peer, Some(local.parse().unwrap()))
+        };
+        assert!(open("pc.local", "169.254.9.9", "169.254.1.2"));
+        assert!(open("pc.local", "fe80::9", "fe80::1"));
+        assert!(!open("evil.com", "fe80::9", "fe80::1"));
+        assert!(!open("pc.local", "fd00::9", "fe80::1"));
+        assert!(!open("pc.local", "10.0.0.9", "169.254.1.2"));
     }
 
     #[test]

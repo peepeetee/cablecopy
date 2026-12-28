@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Share page: opening this computer's name (`http://my-laptop.local`) over a direct cable no longer asks for a key when the browser uses IPv6. The printed `169.254` address was not affected.
+
 ## v0.4.0
 
 - Share page: an address that is easy to type, such as `http://169.254.10.1`. No `?k=` part, and no port where port 80 can be used. On Windows, run `cablecopy setup` once for that.

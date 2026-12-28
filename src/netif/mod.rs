@@ -190,17 +190,31 @@ pub fn direct_cable(addrs: &[IfAddr]) -> Option<Result<(), IpAddr>> {
     Some(routable.map_or(Ok(()), Err))
 }
 
-/// Whether `ip` is our link-local IPv4 address on a cable link that has no
+/// A link-local address, IPv4 or IPv6.
+pub fn is_link_local(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.is_link_local(),
+        IpAddr::V6(v) => is_link_local6(v),
+    }
+}
+
+/// Whether `ip` is our link-local address on a cable link that has no
 /// routable address, so that only the computer at the other end reaches it.
 /// Stricter than being a candidate: a Thunderbolt Ethernet adapter or a
-/// Thunderbolt Bridge on a home network is not one.
+/// Thunderbolt Bridge on a home network is not one. IPv6 counts because a
+/// browser that opens this machine's `.local` name may use it.
 pub fn is_cable_ip(ifs: &[Iface], ip: &IpAddr) -> bool {
-    is_link_local4(ip)
-        && ifs.iter().any(|i| {
-            i.kind != Kind::Other
-                && i.addrs.iter().any(|a| a.ip == *ip)
-                && direct_cable(&i.addrs) == Some(Ok(()))
-        })
+    if !is_link_local(ip) {
+        return false;
+    }
+    // The same fe80:: address may be on two interfaces, and the zone is not
+    // known here: then every one of them has to be a cable.
+    let mut on = ifs
+        .iter()
+        .filter(|i| i.addrs.iter().any(|a| a.ip == *ip))
+        .peekable();
+    on.peek().is_some()
+        && on.all(|i| i.kind != Kind::Other && direct_cable(&i.addrs) == Some(Ok(())))
 }
 
 /// All interfaces, classified, Thunderbolt first.
@@ -350,6 +364,41 @@ pub fn resolve(addr: &str) -> io::Result<Vec<SocketAddr>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cable_addresses() {
+        let iface = |name: &str, kind: Kind, addrs: &[&str]| {
+            let mut i = Iface::new(name);
+            i.kind = kind;
+            i.addrs = addrs
+                .iter()
+                .map(|a| IfAddr {
+                    ip: a.parse().unwrap(),
+                    prefix: 16,
+                })
+                .collect();
+            i
+        };
+        let cable = iface("a", Kind::Thunderbolt, &["169.254.1.2", "fe80::1"]);
+        let lan = iface("b", Kind::Thunderbolt, &["192.168.1.2", "fe80::2"]);
+        let other = iface("c", Kind::Other, &["169.254.3.4", "fe80::3"]);
+        let ifs = [cable, lan, other];
+        let on = |ip: &str| is_cable_ip(&ifs, &ip.parse().unwrap());
+        assert!(on("169.254.1.2") && on("fe80::1"));
+        for ip in [
+            "192.168.1.2",
+            "fe80::2",
+            "169.254.3.4",
+            "fe80::3",
+            "fe80::9",
+        ] {
+            assert!(!on(ip), "{ip}");
+        }
+        // One address on a cable and on a network: not only the cable.
+        let twin = iface("d", Kind::Thunderbolt, &["10.0.0.1", "fe80::1"]);
+        let both = [ifs[0].clone(), twin];
+        assert!(!is_cable_ip(&both, &"fe80::1".parse().unwrap()));
+    }
 
     #[test]
     fn linux_thunderbolt_interfaces() {

@@ -1,0 +1,3 @@
+# The same bytes on every system: src/web is built into the program, and sh
+# cannot read Windows line endings.
+* text=auto eol=lf

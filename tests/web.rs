@@ -1097,3 +1097,14 @@ fn paste_command_fetches_a_folder() {
     assert_eq!((r.code, r.body.len()), (200, 0));
     assert_eq!(c.req("GET", "/t/share/sub", &[], b"").code, 401);
 }
+
+/// `sh` cannot read Windows line endings, whatever system built the program.
+#[test]
+fn scripts_have_unix_line_endings() {
+    let f = start();
+    for s in ["sh", "ps"] {
+        let r = Conn::new(&f.addr).req("GET", &format!("/{s}?here&k={}", f.key), &[], b"");
+        assert_eq!(r.code, 200);
+        assert!(r.body.contains(&b'\n') && !r.body.contains(&b'\r'), "{s}");
+    }
+}

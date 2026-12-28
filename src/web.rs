@@ -1593,6 +1593,7 @@ impl WebServer {
         segs: &[String],
         tpl: &str,
     ) -> io::Result<bool> {
+        let ps = tpl == PS1;
         // It ends up in the script, so nothing but a host and a port.
         let host = req.header("host").unwrap_or("");
         let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
@@ -1620,12 +1621,15 @@ impl WebServer {
         };
         let key = key.unwrap_or_default();
         let ask = get("here").next().is_none();
+        // A program built from files with Windows line endings: sh cannot
+        // read them.
+        let tpl = tpl.replace('\r', "");
         let body = fill(
-            tpl,
+            &tpl,
             &[
                 (
                     "ASK",
-                    if tpl == PS1 {
+                    if ps {
                         ["$false", "$true"]
                     } else {
                         ["0", "1"]

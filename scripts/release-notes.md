@@ -1,7 +1,9 @@
 
 ## Tested, and not
 
-New in this version, checked on Windows, macOS and Linux test machines but not yet on real cables: the next free port and the "Port" field, the "Easy addresses" switch, and the new download command with its folder window and progress bars. The administrator prompt of the switch was not seen on Windows or macOS.
+Tried with this version on a Windows 11 PC and a Mac (Apple silicon): sharing moves to port 46705 when 46704 is taken; the share page's PowerShell command, pasted into PowerShell on the PC itself, opens the folder window, shows both progress bars and saves all files intact; and the Mac fetched a file from the PC over USB4 with the page's Terminal command (without the folder window).
+
+Only on Windows, macOS and Linux test machines, not on real cables: the "Easy addresses" switch, whose administrator prompt was not seen on Windows or macOS, and the "Port" field in the app.
 
 Checked with v0.6.0 on one Windows 11 PC with a Mac (Apple silicon) on USB4 and a second Windows laptop on a direct Ethernet cable, both at once: finding and naming both computers, `--dhcp` giving each an address, and the share page on both.
 

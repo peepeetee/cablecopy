@@ -23,6 +23,71 @@ It prints what to type on the other computer:
   No key is needed on a direct cable (--with-key asks for one).
 ```
 
+With several computers plugged in, there is one address for each cable, with
+the name of the computer on it:
+
+```
+  Open this in a browser on the other computers. Each has its own address:
+
+    Thunderbolt: MacBook-Pro
+      http://169.254.151.134
+
+    Ethernet: office-pc
+      http://169.254.20.1
+```
+
+The names come from the other computers themselves (mDNS, NetBIOS, LLMNR), which
+need no cablecopy for that. One that does not answer, for example because of its
+firewall, is shown by its address. The other way round, a browser on the
+computer with several cables may not reach a page that one of the others shares:
+all cables use `169.254` addresses and a browser cannot choose one. Share from
+the computer with the cables, or start `--dhcp` there.
+
+## The same address every time: `--dhcp`
+
+```sh
+cablecopy web ~/Movies/project --dhcp        # the other computer opens http://192.168.67.1
+```
+
+Without it, both computers give themselves a `169.254` address, which can take
+up to a minute and differs between computers. With `--dhcp` this computer is
+`192.168.67.1`, and a small DHCP server gives the other one `192.168.67.2`. The
+other computer needs no cablecopy and no setup, only automatic addressing,
+which is the default. Tested on virtual cables with the DHCP clients of Windows,
+macOS and Linux, not on a real cable yet.
+
+- **Administrator rights.** cablecopy asks once at each start. A second
+  process does the part that needs them and ends with sharing.
+- **Which address.** `192.168.67.1`; if this computer already uses that range,
+  `172.16.67.1`, then `10.67.67.1`; if all three are taken, no DHCP and the
+  usual `169.254` address. `--dhcp=192.168.5.1` sets your own, and stops if it
+  is taken. cablecopy cannot see the networks of the other computer: if the
+  page does not load there, try your own address.
+- **Not on a network.** A second DHCP server can cut other devices off, so
+  cablecopy looks for one before it starts, again before its first answer and
+  every 10 seconds after that. It stops on that port if one answers, if the port
+  gets an address from a network, or if more than one other device asks for an
+  address there.
+  Plug the cable in again to have it look anew.
+- **Nothing is left behind.** The port keeps its automatic settings; it only
+  gets one more address, which is never stored. It is removed when sharing
+  stops, also after a crash or a closed window, and by a restart at the latest.
+  The other computer returns to its own settings within two minutes.
+- **Its internet keeps working.** It is told no router and no name server, so
+  it goes on using its Wi-Fi.
+- **Which port.** Every one with a cable and no network. `--dhcp-port NAME`
+  picks one (names as in `cablecopy interfaces`); repeat it for more.
+- **Several cables.** Each has its own addresses: `192.168.67.1` on the first,
+  `172.16.67.1` on the second, then `10.67.67.1`, `192.168.67.5` and so on. The
+  addresses are printed with the name of the computer on each cable. Two
+  computers on different cables do not reach each other through this one.
+- **Already plugged in?** If the other computer does not connect within a few
+  seconds, unplug the cable and plug it in again: after a minute without an
+  answer computers only ask every few minutes.
+- **On both computers.** The first to start gives out the addresses; if both
+  start together, they agree on one. A computer with several cables always does
+  it for all of them. Each can open the other's page.
+
 | Light | Dark |
 | --- | --- |
 | ![The share page in light mode: a folder list with thumbnails, sizes and dates](web-light-desktop.png) | ![The share page in dark mode](web-dark-desktop.png) |

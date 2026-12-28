@@ -186,7 +186,127 @@ fn bind_reuse(s: &Socket, addr: SocketAddr) -> io::Result<()> {
     s.bind(&addr.into())
 }
 
-fn recv_loop(s: Socket, deadline: &Mutex<Instant>, mut on: impl FnMut(&[u8], SocketAddr)) {
+/// Receive one datagram: its length, its sender and the index of the
+/// interface it arrived on (0: unknown).
+#[cfg(unix)]
+fn recv_on(s: &Socket, buf: &mut [MaybeUninit<u8>]) -> io::Result<(usize, SockAddr, u32)> {
+    use std::os::fd::AsRawFd;
+    // Room for an in_pktinfo with its header, aligned for cmsghdr.
+    let mut ctl = [0u64; 16];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    let mut n = 0;
+    let mut ifindex = 0;
+    // SAFETY: every pointer in msg outlives the call, with its length.
+    let ((), from) = unsafe {
+        SockAddr::try_init(|addr, len| {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_name = addr.cast();
+            msg.msg_namelen = *len;
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = ctl.as_mut_ptr().cast();
+            msg.msg_controllen = std::mem::size_of_val(&ctl) as _;
+            let r = libc::recvmsg(s.as_raw_fd(), &mut msg, 0);
+            if r < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            n = r as usize;
+            *len = msg.msg_namelen;
+            let mut c = libc::CMSG_FIRSTHDR(&msg);
+            while !c.is_null() {
+                if (*c).cmsg_level == libc::IPPROTO_IP && (*c).cmsg_type == libc::IP_PKTINFO {
+                    let p: libc::in_pktinfo = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast());
+                    ifindex = p.ipi_ifindex as u32;
+                }
+                c = libc::CMSG_NXTHDR(&msg, c);
+            }
+            Ok(())
+        })?
+    };
+    Ok((n, from, ifindex))
+}
+
+#[cfg(not(unix))]
+fn recv_on(s: &Socket, buf: &mut [MaybeUninit<u8>]) -> io::Result<(usize, SockAddr, u32)> {
+    s.recv_from(buf).map(|(n, a)| (n, a, 0))
+}
+
+/// Sockets that hear IPv4 beacons on `ifaces`, each with the interface it is
+/// limited to (0: any, and [`recv_on`] tells which).
+fn v4_listeners(ifaces: &[Iface]) -> io::Result<Vec<(Socket, u32)>> {
+    let new = || Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP));
+    // Windows hands a socket bound to one address only the multicasts that
+    // arrive at that address's port, which says where they came from.
+    if cfg!(windows) {
+        let mut out = Vec::new();
+        let mut err = None;
+        for it in ifaces {
+            let Some(v4) = it.ipv4() else { continue };
+            let r = new().and_then(|s| {
+                bind_reuse(&s, SocketAddr::from((v4, PORT)))?;
+                s.join_multicast_v4(&GROUP4, &v4)?;
+                Ok(s)
+            });
+            match r {
+                Ok(s) => out.push((s, it.index)),
+                Err(e) => err = Some(e),
+            }
+        }
+        return match err {
+            Some(e) if out.is_empty() => Err(e),
+            _ => Ok(out),
+        };
+    }
+    let s = new()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let on: libc::c_int = 1;
+        // SAFETY: a plain integer option.
+        let r = unsafe {
+            libc::setsockopt(
+                s.as_raw_fd(),
+                libc::IPPROTO_IP,
+                libc::IP_PKTINFO,
+                (&on as *const libc::c_int).cast(),
+                std::mem::size_of_val(&on) as _,
+            )
+        };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    bind_reuse(&s, SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)))?;
+    for it in ifaces {
+        if let Some(v4) = it.ipv4() {
+            let _ = s.join_multicast_v4(&GROUP4, &v4);
+        }
+    }
+    Ok(vec![(s, 0)])
+}
+
+/// The interface a beacon came in on and our address there. `ifindex` is what
+/// the system said; without it, the first interface whose subnet holds the
+/// sender has to do.
+fn arrived_on<'a>(
+    ifs: &'a [Iface],
+    ifindex: u32,
+    src: &IpAddr,
+) -> Option<(&'a Iface, Option<IpAddr>)> {
+    if let Some(it) = ifs.iter().find(|i| ifindex != 0 && i.index == ifindex) {
+        let local = connect::iface_for_v4(std::slice::from_ref(it), src)
+            .map(|x| x.1)
+            .or(it.ipv4().map(IpAddr::V4));
+        return Some((it, local));
+    }
+    let (idx, local) = connect::iface_for_v4(ifs, src)?;
+    Some((ifs.iter().find(|i| i.index == idx)?, Some(local)))
+}
+
+fn recv_loop(s: Socket, deadline: &Mutex<Instant>, mut on: impl FnMut(&[u8], SocketAddr, u32)) {
     let mut buf = [MaybeUninit::<u8>::uninit(); 2048];
     loop {
         let now = Instant::now();
@@ -197,15 +317,15 @@ fn recv_loop(s: Socket, deadline: &Mutex<Instant>, mut on: impl FnMut(&[u8], Soc
         // Short slices so a deadline brought forward is noticed.
         let wait = (dl - now).clamp(Duration::from_millis(10), Duration::from_millis(100));
         let _ = s.set_read_timeout(Some(wait));
-        match s.recv_from(&mut buf) {
-            Ok((n, from)) => {
+        match recv_on(&s, &mut buf) {
+            Ok((n, from, ifindex)) => {
                 // SAFETY: recv_from initialised the first n bytes.
                 let data: Vec<u8> = buf[..n]
                     .iter()
                     .map(|b| unsafe { b.assume_init() })
                     .collect();
                 if let Some(a) = from.as_socket() {
-                    on(&data, a);
+                    on(&data, a, ifindex);
                 }
             }
             Err(e)
@@ -223,6 +343,9 @@ fn recv_loop(s: Socket, deadline: &Mutex<Instant>, mut on: impl FnMut(&[u8], Soc
 /// After the first beacon from another host, keep listening this long for
 /// its other addresses (each tick sends IPv4 and IPv6 back to back).
 pub const SETTLE: Duration = Duration::from_millis(300);
+/// The same with several cables: a computer on another one, whose beacons
+/// come once a second, must not be missed.
+pub const SETTLE_SEVERAL: Duration = Duration::from_millis(1200);
 
 /// Collect beacons arriving on the given interfaces for `d`.
 pub fn listen(ifaces: &[Iface], d: Duration) -> io::Result<Vec<Peer>> {
@@ -230,7 +353,8 @@ pub fn listen(ifaces: &[Iface], d: Duration) -> io::Result<Vec<Peer>> {
 }
 
 /// Like [`listen`], but given this machine's addresses, return [`SETTLE`]
-/// after the first beacon from another machine instead of waiting out `d`.
+/// (or [`SETTLE_SEVERAL`]) after the first beacon from another machine
+/// instead of waiting out `d`.
 pub fn listen_until(
     ifaces: &[Iface],
     d: Duration,
@@ -238,6 +362,10 @@ pub fn listen_until(
 ) -> io::Result<Vec<Peer>> {
     let deadline = Arc::new(Mutex::new(Instant::now() + d));
     let me = first_other;
+    let settle = match ifaces.len() {
+        0 | 1 => SETTLE,
+        _ => SETTLE_SEVERAL,
+    };
     let peers: Arc<Mutex<HashMap<String, Peer>>> = Arc::default();
     let ifaces_v = ifaces.to_vec();
     let record = {
@@ -251,7 +379,7 @@ pub fn listen_until(
             }
             if me.as_ref().is_some_and(|me| !me.contains(&src.ip())) {
                 let mut dl = deadline.lock().unwrap();
-                *dl = (*dl).min(Instant::now() + SETTLE);
+                *dl = (*dl).min(Instant::now() + settle);
             }
             let addr = match src {
                 SocketAddr::V4(v) => SocketAddr::new(IpAddr::V4(*v.ip()), b.port),
@@ -270,7 +398,7 @@ pub fn listen_until(
                 targets: vec![],
                 iface: ifname,
             });
-            if !e.targets.iter().any(|x| x.addr == addr) {
+            if !e.targets.contains(&t) {
                 e.targets.push(t);
             }
         }
@@ -278,30 +406,19 @@ pub fn listen_until(
 
     let mut threads = Vec::new();
     let mut errs = Vec::new();
-    match Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
-        .and_then(|s| bind_reuse(&s, SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT))).map(|_| s))
-    {
-        Ok(s) => {
-            for it in ifaces {
-                if let Some(v4) = it.ipv4() {
-                    let _ = s.join_multicast_v4(&GROUP4, &v4);
-                }
+    match v4_listeners(ifaces) {
+        Ok(v) => {
+            for (s, only) in v {
+                let (record, ifs, dl) = (record.clone(), ifaces_v.clone(), deadline.clone());
+                threads.push(std::thread::spawn(move || {
+                    recv_loop(s, &dl, |data, src, on| {
+                        let hit = arrived_on(&ifs, only.max(on), &src.ip());
+                        let (name, idx) =
+                            hit.map_or((String::new(), 0), |(i, _)| (i.name.clone(), i.index));
+                        record(data, src, name, idx, hit.and_then(|h| h.1))
+                    })
+                }));
             }
-            let (record, ifs, dl) = (record.clone(), ifaces_v.clone(), deadline.clone());
-            threads.push(std::thread::spawn(move || {
-                recv_loop(s, &dl, |data, src| {
-                    // No IP_PKTINFO here: take the interface whose subnet
-                    // holds the source, and remember our address on it so
-                    // connections can be pinned to that interface.
-                    let hit = connect::iface_for_v4(&ifs, &src.ip());
-                    let ifname = hit
-                        .and_then(|(idx, _)| ifs.iter().find(|i| i.index == idx))
-                        .map(|i| i.name.clone())
-                        .unwrap_or_default();
-                    let (idx, local) = hit.map_or((0, None), |(i, l)| (i, Some(l)));
-                    record(data, src, ifname, idx, local)
-                })
-            }));
         }
         Err(e) => errs.push(e),
     }
@@ -318,7 +435,7 @@ pub fn listen_until(
             }
             let (record, ifs, dl) = (record.clone(), ifaces_v.clone(), deadline.clone());
             threads.push(std::thread::spawn(move || {
-                recv_loop(s, &dl, |data, src| {
+                recv_loop(s, &dl, |data, src, _| {
                     let idx = match src {
                         SocketAddr::V6(v) => v.scope_id(),
                         _ => 0,
@@ -391,6 +508,30 @@ mod tests {
             }],
             iface: "bridge0".into(),
         }
+    }
+
+    #[test]
+    fn beacons_belong_to_the_cable_they_came_in_on() {
+        let iface = |name: &str, index: u32, ip: &str| {
+            let mut i = Iface::new(name);
+            i.index = index;
+            i.addrs = vec![netif::IfAddr {
+                ip: ip.parse().unwrap(),
+                prefix: 16,
+            }];
+            i
+        };
+        let ifs = [
+            iface("USB4", 7, "169.254.10.2"),
+            iface("Ethernet", 9, "169.254.77.7"),
+        ];
+        let src = "169.254.200.1".parse().unwrap();
+        let (it, local) = arrived_on(&ifs, 9, &src).unwrap();
+        assert_eq!(it.name, "Ethernet");
+        assert_eq!(local, Some("169.254.77.7".parse().unwrap()));
+        // Not known, or a system that names another interface: a guess.
+        assert_eq!(arrived_on(&ifs, 0, &src).unwrap().0.name, "USB4");
+        assert_eq!(arrived_on(&ifs, 1, &src).unwrap().0.name, "USB4");
     }
 
     fn mine() -> HashSet<IpAddr> {

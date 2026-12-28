@@ -2,6 +2,7 @@
 //! cablecopy command-line interface.
 
 mod app;
+mod dhcpcli;
 mod doctor;
 mod setup;
 mod webcli;
@@ -12,6 +13,7 @@ use cablecopy::client::Security;
 use cablecopy::client::{self, SendOptions, DEFAULT_STREAMS};
 use cablecopy::connect::{self as tconnect, Target};
 use cablecopy::discovery::{self, Beacon, Peer};
+use cablecopy::neighbors::Neighbors;
 use cablecopy::netif::{self, Iface, Kind};
 use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION, LONG_VERSION};
 use cablecopy::util::{gbps, hostname, human_bytes, parse_size, random_bytes};
@@ -149,7 +151,23 @@ enum Cmd {
         /// Listen on this address only (e.g. 127.0.0.1)
         #[arg(long)]
         bind: Option<String>,
+        /// Give the other computer an address, so that the one to open is
+        /// always the same: http://192.168.67.1, or the first free one of
+        /// 172.16.67.1 and 10.67.67.1, or your own (--dhcp=ADDRESS). With
+        /// several cables each gets its own. Only on cables with no network
+        /// behind them; needs an administrator
+        #[arg(long, value_name = "ADDRESS", num_args = 0..=1, require_equals = true,
+              value_parser = cablecopy::dhcp::parse_host, conflicts_with_all = ["any", "bind"])]
+        dhcp: Option<Option<std::net::Ipv4Addr>>,
+        /// A network port for --dhcp to use, by its name in `cablecopy
+        /// interfaces`; can be given more than once [default: every one with
+        /// a cable and no network]
+        #[arg(long, value_name = "NAME", requires = "dhcp")]
+        dhcp_port: Vec<String>,
     },
+    /// Internal: the part of `web --dhcp` that needs an administrator
+    #[command(hide = true)]
+    DhcpHelper(dhcpcli::HelperArgs),
     /// Find receivers on the Thunderbolt link
     Peers {
         /// Seconds to listen
@@ -306,6 +324,8 @@ fn main() {
             key,
             any,
             bind,
+            dhcp,
+            dhcp_port,
         } => webcli::cmd_web(webcli::WebArgs {
             paths,
             port,
@@ -316,7 +336,12 @@ fn main() {
             key,
             any,
             bind,
+            dhcp: dhcp.map(|address| dhcpcli::Wish {
+                address,
+                ports: dhcp_port,
+            }),
         }),
+        Cmd::DhcpHelper(a) => dhcpcli::run_helper(a),
         Cmd::Peers { wait } => cmd_peers(Duration::from_secs_f64(wait)),
         Cmd::Send {
             paths,
@@ -363,6 +388,7 @@ fn main() {
 }
 
 fn cmd_interfaces(all: bool) -> Result<()> {
+    let names = Neighbors::once();
     for it in netif::list()? {
         if !all && it.kind == Kind::Other && it.addrs.is_empty() {
             continue;
@@ -392,8 +418,13 @@ fn cmd_interfaces(all: bool) -> Result<()> {
         for a in &it.addrs {
             println!("     {}/{}", a.ip, a.prefix);
         }
+        for n in names.on(it.index) {
+            let at: Vec<String> = n.ips.iter().map(|i| i.to_string()).collect();
+            let name = n.name.as_deref().unwrap_or("a computer that gives no name");
+            println!("     connected: {name} ({})", at.join(", "));
+        }
     }
-    println!("\nTB = Thunderbolt/USB4 link   DC = direct cable such as Ethernet (wired, link-local addresses only)");
+    println!("\nTB = Thunderbolt/USB4 link   DC = direct cable such as Ethernet (wired, no address of a network)");
     Ok(())
 }
 
@@ -633,7 +664,7 @@ fn cmd_pair(
     // This side shows the code. The transfer port must be free.
     if !any {
         let c = netif::candidates().unwrap_or_default();
-        for addr in netif::listen_addrs(&c, port) {
+        for (addr, _) in netif::listen_addrs(&c, port) {
             if let Err(e) = TcpListener::bind(addr) {
                 if e.kind() == std::io::ErrorKind::AddrInUse {
                     bail!(
@@ -697,46 +728,41 @@ where
 {
     let serve = Arc::new(serve);
     let listening: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let listen = move |addr: std::net::SocketAddr| -> Result<()> {
+    let listen = move |addr: std::net::SocketAddr, ifindex: u32| -> Result<()> {
         let key = netif::dial_string(&addr);
         if listening.lock().unwrap().contains(&key) {
             return Ok(());
         }
-        let ln = TcpListener::bind(addr).with_context(|| format!("listen on {key}"))?;
+        let lns = tconnect::listen(addr, ifindex).with_context(|| format!("listen on {key}"))?;
         listening.lock().unwrap().insert(key.clone());
         on_listen(&addr);
-        let (serve, listening) = (serve.clone(), listening.clone());
-        std::thread::spawn(move || {
-            if let Err(e) = serve(ln) {
-                logln(format!("listener {key}: {e}"));
-            }
-            listening.lock().unwrap().remove(&key);
-        });
+        for ln in lns {
+            let (serve, listening, key) = (serve.clone(), listening.clone(), key.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = serve(ln) {
+                    logln(format!("listener {key}: {e}"));
+                }
+                listening.lock().unwrap().remove(&key);
+            });
+        }
         Ok(())
     };
     if let Some(b) = bind {
         for a in netif::resolve(&netif::with_port(b, port))? {
-            listen(a)?;
+            listen(a, 0)?;
         }
     } else if any {
         // Dual-stack where the OS allows; fall back to IPv4 only.
-        if listen(std::net::SocketAddr::from((
-            std::net::Ipv6Addr::UNSPECIFIED,
-            port,
-        )))
-        .is_err()
-        {
-            listen(std::net::SocketAddr::from((
-                std::net::Ipv4Addr::UNSPECIFIED,
-                port,
-            )))?;
+        let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
+        if listen(v6, 0).is_err() {
+            listen((std::net::Ipv4Addr::UNSPECIFIED, port).into(), 0)?;
         }
     } else {
         let scan = move || -> usize {
             let c = netif::candidates().unwrap_or_default();
             netif::listen_addrs(&c, port)
                 .into_iter()
-                .filter(|a| listen(*a).is_ok())
+                .filter(|(a, i)| listen(*a, *i).is_ok())
                 .count()
         };
         // The share page's extra port 80 is often not available.
@@ -827,15 +853,54 @@ pub(crate) fn auto_peer(wait: Duration) -> Result<Peer> {
             "only this machine's own receiver answered; run `cablecopy serve` on the other machine \
              (or pass --to 127.0.0.1 to test locally)"
         ),
-        discovery::Pick::Many(others) => {
+        discovery::Pick::Many(mut others) => {
+            let ifs = netif::list().unwrap_or_default();
             let names: Vec<String> = others
                 .iter()
-                .map(|p| format!("{} {}", p.beacon.host, p.dial().unwrap_or_default()))
+                .map(|p| {
+                    let on = ifs.iter().find(|i| i.name == p.iface).map_or("", port_kind);
+                    // The IPv4 address: easier to type.
+                    let v4 = p.targets.iter().find(|t| t.addr.is_ipv4());
+                    let at = v4.map(|t| t.addr.ip().to_string()).or(p.dial());
+                    format!("{} on {on}: {}", p.beacon.host, at.unwrap_or_default())
+                })
                 .collect();
+            use std::io::IsTerminal;
+            if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                return Ok(others.swap_remove(ask_which(&names)?));
+            }
             bail!(
                 "several receivers found, pick one with --to:\n  {}",
                 names.join("\n  ")
             )
+        }
+    }
+}
+
+/// "Thunderbolt" or "Ethernet".
+fn port_kind(i: &Iface) -> &'static str {
+    match i.kind {
+        Kind::Thunderbolt => "Thunderbolt",
+        Kind::Direct => "Ethernet",
+        Kind::Other => "the network",
+    }
+}
+
+/// Which of several computers? The number typed, from 0.
+fn ask_which(names: &[String]) -> Result<usize> {
+    eprintln!("several computers are connected:");
+    for (i, n) in names.iter().enumerate() {
+        eprintln!("  {}  {n}", i + 1);
+    }
+    loop {
+        eprint!("which one? [1-{}] ", names.len());
+        let mut s = String::new();
+        if std::io::stdin().read_line(&mut s)? == 0 {
+            bail!("no computer chosen");
+        }
+        match s.trim().parse::<usize>() {
+            Ok(n) if (1..=names.len()).contains(&n) => return Ok(n - 1),
+            _ => {}
         }
     }
 }

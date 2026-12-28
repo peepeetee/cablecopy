@@ -25,7 +25,13 @@ use linux as platform;
 #[cfg(unix)]
 mod unix;
 
-pub use platform::{index_to_name, list_raw, name_to_index};
+#[cfg(unix)]
+pub use self::unix::{name_of, ping_all};
+#[cfg(windows)]
+pub use self::windows::{name_of, ping_all};
+pub use platform::{
+    add_addr4, index_to_name, list_raw, name_to_index, neighbors, remove_addr4, routes4,
+};
 
 /// Linux: why an interface is a Thunderbolt/USB4 network link, from its
 /// name and the names of its /sys/class/net/<if>/device/driver and
@@ -84,6 +90,11 @@ pub struct Iface {
     pub reason: String,
     /// Bridge members (macOS Thunderbolt Bridge).
     pub members: Vec<String>,
+    /// Hardware address, if it is an Ethernet-like one.
+    pub mac: Option<[u8; 6]>,
+    /// Our address on a cable where cablecopy gives out the addresses
+    /// (`cablecopy web --dhcp`, here or at the other end).
+    pub cable_ip: Option<Ipv4Addr>,
     /// Set by the platform layer when the OS itself says this is Thunderbolt/USB4.
     pub(crate) os_says_tb: bool,
 }
@@ -104,6 +115,8 @@ impl Iface {
             kind: Kind::Other,
             reason: String::new(),
             members: vec![],
+            mac: None,
+            cable_ip: None,
             os_says_tb: false,
         }
     }
@@ -198,15 +211,21 @@ pub fn is_link_local(ip: &IpAddr) -> bool {
     }
 }
 
-/// Whether `ip` is our link-local address on a cable link that has no
-/// routable address, so that only the computer at the other end reaches it.
+/// [`direct_cable`] for an interface that may also have an address from
+/// `cablecopy web --dhcp`, which says as much as a link-local one.
+fn on_cable(it: &Iface) -> Option<Result<(), IpAddr>> {
+    match it.cable_ip {
+        None => direct_cable(&it.addrs),
+        ip => Some(crate::dhcp::network_address(&it.addrs, ip).map_or(Ok(()), Err)),
+    }
+}
+
+/// Whether `ip` is our address on a cable link that has no address of a
+/// network, so that only the computer at the other end reaches it.
 /// Stricter than being a candidate: a Thunderbolt Ethernet adapter or a
 /// Thunderbolt Bridge on a home network is not one. IPv6 counts because a
 /// browser that opens this machine's `.local` name may use it.
 pub fn is_cable_ip(ifs: &[Iface], ip: &IpAddr) -> bool {
-    if !is_link_local(ip) {
-        return false;
-    }
     // The same fe80:: address may be on two interfaces, and the zone is not
     // known here: then every one of them has to be a cable.
     let mut on = ifs
@@ -214,7 +233,22 @@ pub fn is_cable_ip(ifs: &[Iface], ip: &IpAddr) -> bool {
         .filter(|i| i.addrs.iter().any(|a| a.ip == *ip))
         .peekable();
     on.peek().is_some()
-        && on.all(|i| i.kind != Kind::Other && direct_cable(&i.addrs) == Some(Ok(())))
+        && on.all(|i| {
+            (is_link_local(ip) || i.cable_ip.is_some_and(|c| *ip == c))
+                && i.kind != Kind::Other
+                && on_cable(i) == Some(Ok(()))
+        })
+}
+
+/// Whether `peer` can be the computer at the other end of the cable on which
+/// we have the address `ours`.
+pub fn is_cable_peer(ours: &IpAddr, peer: &IpAddr) -> bool {
+    match (ours, peer) {
+        (IpAddr::V4(o), IpAddr::V4(p)) if !o.is_link_local() => {
+            crate::dhcp::other_end(*o) == Some(*p)
+        }
+        _ => is_link_local(ours) && is_link_local(peer),
+    }
 }
 
 /// All interfaces, classified, Thunderbolt first.
@@ -224,13 +258,20 @@ pub fn list() -> io::Result<Vec<Iface>> {
         if it.loopback {
             continue;
         }
+        if it.up && !it.wifi {
+            it.cable_ip = it.addrs.iter().find_map(crate::cabledhcp::confirmed);
+        }
         if it.os_says_tb {
             it.kind = Kind::Thunderbolt;
-        } else if !it.wifi && !is_virtual(&it.name, &it.description) {
-            match direct_cable(&it.addrs) {
+        } else if !it.wifi && (it.cable_ip.is_some() || !is_virtual(&it.name, &it.description)) {
+            match on_cable(it) {
                 Some(Ok(())) => {
                     it.kind = Kind::Direct;
-                    it.reason = "direct cable: only link-local addresses".into();
+                    it.reason = match it.cable_ip {
+                        Some(_) => "direct cable: address given out by cablecopy web --dhcp",
+                        None => "direct cable: only link-local addresses",
+                    }
+                    .into();
                 }
                 Some(Err(ip)) => {
                     it.reason = format!("not a direct cable: on a network (has the address {ip})");
@@ -270,19 +311,32 @@ pub fn candidates() -> io::Result<Vec<Iface>> {
     Ok(v)
 }
 
+/// The cables between this computer and another one: [`candidates`] without
+/// those that are on a network.
+pub fn cables() -> Vec<Iface> {
+    let mut v = candidates().unwrap_or_default();
+    v.retain(is_cable);
+    v
+}
+
+pub fn is_cable(it: &Iface) -> bool {
+    it.kind != Kind::Other && on_cable(it) == Some(Ok(()))
+}
+
 /// Socket addresses to listen on for the given interfaces: every IPv4
-/// address and every IPv6 link-local address (with its scope id).
-pub fn listen_addrs(ifs: &[Iface], port: u16) -> Vec<SocketAddr> {
+/// address and every IPv6 link-local address (with its scope id), each with
+/// the index of its interface.
+pub fn listen_addrs(ifs: &[Iface], port: u16) -> Vec<(SocketAddr, u32)> {
     let mut out = Vec::new();
     for it in ifs {
         for a in &it.addrs {
-            match a.ip {
-                IpAddr::V4(v) => out.push(SocketAddr::new(IpAddr::V4(v), port)),
+            let at = match a.ip {
                 IpAddr::V6(v) if is_link_local6(&v) => {
-                    out.push(SocketAddr::V6(SocketAddrV6::new(v, port, 0, it.index)))
+                    SocketAddr::V6(SocketAddrV6::new(v, port, 0, it.index))
                 }
-                IpAddr::V6(v) => out.push(SocketAddr::new(IpAddr::V6(v), port)),
-            }
+                ip => SocketAddr::new(ip, port),
+            };
+            out.push((at, it.index));
         }
     }
     out
@@ -441,6 +495,34 @@ mod tests {
     }
 
     #[test]
+    fn cable_with_dhcp() {
+        let a = |s: &str, prefix| IfAddr {
+            ip: s.parse().unwrap(),
+            prefix,
+        };
+        let mut it = Iface::new("Ethernet");
+        it.kind = Kind::Direct;
+        it.addrs = vec![a("192.168.67.1", 30), a("fe80::1", 64)];
+        let ip = it.addrs[0].ip;
+        // The address alone proves nothing: it may be a small network.
+        assert!(!is_cable_ip(&[it.clone()], &ip));
+        it.cable_ip = Some("192.168.67.1".parse().unwrap());
+        assert!(is_cable_ip(&[it.clone()], &ip));
+        it.addrs.push(a("192.168.1.20", 24));
+        assert!(!is_cable_ip(&[it.clone()], &ip));
+        for (ours, peer, want) in [
+            ("192.168.67.1", "192.168.67.2", true),
+            ("192.168.67.1", "192.168.67.3", false),
+            ("192.168.67.1", "169.254.1.1", false),
+            ("169.254.1.2", "169.254.9.9", true),
+            ("169.254.1.2", "192.168.67.2", false),
+        ] {
+            let got = is_cable_peer(&ours.parse().unwrap(), &peer.parse().unwrap());
+            assert_eq!(got, want, "{ours} {peer}");
+        }
+    }
+
+    #[test]
     fn virtual_detection() {
         assert!(!is_virtual("Ethernet 3", "USB4(TM) P2P Network Adapter"));
         assert!(!is_virtual("bridge0", "Thunderbolt Bridge"));
@@ -469,8 +551,9 @@ mod tests {
             },
         ];
         let got = listen_addrs(&[it], 46702);
-        assert_eq!(got[0].to_string(), "169.254.10.20:46702");
-        match got[1] {
+        assert_eq!(got[0].0.to_string(), "169.254.10.20:46702");
+        assert!(got.iter().all(|(_, i)| *i == 7));
+        match got[1].0 {
             SocketAddr::V6(v) => assert_eq!(v.scope_id(), 7),
             _ => panic!(),
         }

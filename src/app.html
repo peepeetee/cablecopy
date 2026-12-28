@@ -20,8 +20,9 @@ h3{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--sub)
 .peer{background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;cursor:pointer}
 .peer:hover{border-color:var(--acc)}
 .peer.sel{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc2)}
-.peer .n{font-weight:600;display:flex;justify-content:space-between;gap:6px}
-.peer .d{color:var(--sub);font-size:12px;word-break:break-all}
+.other{border:1px dashed var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px}
+.peer .n,.other .n{font-weight:600;display:flex;justify-content:space-between;gap:6px}
+.peer .d,.other .d{color:var(--sub);font-size:12px;word-break:break-all}
 .badge{font-size:11px;font-weight:600;padding:1px 7px;border-radius:9px;white-space:nowrap}
 .badge.ok{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
 .badge.no{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
@@ -69,6 +70,9 @@ pre.msg{white-space:pre-wrap;margin:6px 0 0;font:12px/1.4 ui-monospace,Menlo,Con
 .lvl.fail{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
 .lvl.info{background:var(--hover);color:var(--sub)}
 .chk li.text{color:var(--sub);padding-left:52px}
+.link{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.link:last-child{border-bottom:0}
+.link .d{font-size:13px;color:var(--sub)}
 .url{font:600 15px ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
 .log{font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;color:var(--sub);max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
@@ -182,10 +186,11 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
       <div class="err" id="serr"></div>
     </div>
     <div class="card hide" id="sinfo">
-      <div class="sub">On the other computer, open:</div>
+      <div class="sub" id="swhere"></div>
       <div id="surls"></div>
       <div id="skeyrow" style="margin-top:10px"><span class="sub">Then type this key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
-      <div id="sqr" style="margin-top:10px;width:132px;height:132px;background:#fff;border-radius:6px" title="The first address as a QR code"></div>
+      <div class="sub" id="sqrof" style="margin-top:10px"></div>
+      <div id="sqr" style="margin-top:4px;width:132px;height:132px;background:#fff;border-radius:6px" title="The address as a QR code"></div>
     </div>
     <div class="card hide" id="sxfers">
       <b>Transfers</b>
@@ -214,13 +219,16 @@ function target(){var o=$('other').value.trim();return o||sel}
 function peerLabel(){var o=$('other').value.trim();if(o)return o;var p=(S.peers||[]).filter(function(p){return p.addr===sel})[0];return p?p.name+' ('+p.show+')':''}
 $('other').oninput=function(){if($('other').value.trim()){sel=null}renderPeers();renderSend()};
 
-function renderPeers(){var ps=S.peers||[],h='';
+// "Ethernet: office-pc", as the program names a cable.
+function port(s){return s.replace(/^Ethernet\b/,function(){return L('Ethernet')})}
+function renderPeers(){var ps=S.peers||[],os=S.others||[],h='';
 if(!sel&&!$('other').value.trim()&&ps.length===1&&!renderPeers.auto){sel=ps[0].addr;renderPeers.auto=1}
-if(!ps.length)h='<div class="empty">'+(S.discovery===false?L('Discovery is off.'):L('No other machine found yet. Run cablecopy (serve or app, receiving) on the other machine and connect the cable.'))+'</div>';
+if(!ps.length&&!(os.length&&S.discovery!==false))h='<div class="empty">'+(S.discovery===false?L('Discovery is off.'):L('No other machine found yet. Run cablecopy (serve or app, receiving) on the other machine and connect the cable.'))+'</div>';
 ps.forEach(function(p){var mtu=p.mtu?('MTU '+p.mtu):'MTU ?';
 h+='<div class="peer'+(p.addr===sel?' sel':'')+'" data-a="'+esc(p.addr)+'"><div class="n"><span>'+esc(p.name)+'</span><span class="badge '+(p.paired?'ok':'no')+'">'+(p.paired?L('paired'):L('not paired'))+'</span></div>'+
-'<div class="d">'+esc(p.os+' · '+mtu+' · '+L('via {0}',p.iface))+'</div><div class="d">'+esc(p.addrs.join(', '))+'</div>'+
+'<div class="d">'+esc(p.os+' · '+mtu+' · '+(p.cable?port(p.cable)+(p.cable.indexOf(p.iface)<0?' ('+p.iface+')':''):L('via {0}',p.iface)))+'</div><div class="d">'+esc(p.addrs.join(', '))+'</div>'+
 (p.key?'<div class="d">'+esc(L('key {0}',p.key))+'</div>':'')+(p.mtu_warning?'<div class="d" style="color:var(--warn)">'+esc(LM(p.mtu_warning))+'</div>':'')+'</div>'});
+os.forEach(function(o){h+='<div class="other"><div class="n"><span>'+esc(o.name||o.addr)+'</span></div><div class="d">'+esc(port(o.cable))+(o.name&&o.addr?' · '+esc(o.addr):'')+'</div><div class="d">'+L('cablecopy is not receiving there. Use Share via browser, or start it there.')+'</div></div>'});
 $('peers').innerHTML=h;
 $('peers').querySelectorAll('.peer').forEach(function(d){d.onclick=function(){sel=d.dataset.a;$('other').value='';renderPeers();renderSend()}})}
 
@@ -336,7 +344,7 @@ var h='';(d.checks||[]).forEach(function(c){if(c.level==='text'){if(c.text.trim(
 $('dout').innerHTML=h}
 $('drun').onclick=function(){api('POST','/api/doctor').then(refresh).catch(function(e){toast(e.message)})};
 
-var speeds={};
+var speeds={},qrOf='';
 function renderShare(){var s=S.share||{},its=s.items||[];$('sdot').classList.toggle('hide',!s.on);$('son').classList.toggle('hide',!!s.on);$('soff').classList.toggle('hide',!s.on);$('sinfo').classList.toggle('hide',!s.on);
 var h=its.map(function(i){return'<li><span>'+esc(i.name)+(i.dropped?' <span class="'+(i.gone?'err':'sub')+'">'+(i.gone?L('not shared any more: the window it was dropped on was closed. Drop it again.'):files(i.files)+', '+hb(i.bytes))+'</span>':'')+'</span><button class="x" data-i="'+i.id+'" title="'+L('Stop sharing this')+'">×</button></li>'}).join('');
 if(h!==renderShare.items){renderShare.items=h;$('sitems').innerHTML=h;$('sitems').querySelectorAll('.x').forEach(function(b){b.onclick=function(){share({remove:+b.dataset.i})}})}
@@ -345,8 +353,14 @@ $('sup').checked=!!s.uploads;$('swk').checked=!!s.with_key;if(document.activeEle
 $('sonex').disabled=!s.uploads;$('sdirrow').classList.toggle('hide',!s.uploads);$('sdir').textContent=s.dir||'';
 var act=s.active||[],rec=s.recent||[];$('sxfers').classList.toggle('hide',!s.on||!(act.length+rec.length));
 if(!s.on){speeds={};return}
-$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">'+L('No cable address yet; it appears here when the link comes up.')+'</div>';
-$('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);
+var ls=s.links||[],many=ls.length>1;if(!ls.some(function(l){return l.url===qrOf}))qrOf=ls.length?ls[0].url:'';
+$('swhere').textContent=many?L('Each computer has its own address to open:'):ls.length&&ls[0].label?L('On the other computer ({0}), open:',port(ls[0].label)):L('On the other computer, open:');
+h=ls.map(function(l){return many?'<div class="link"><div class="grow"><div class="d">'+esc(l.label?port(l.label):L('Other link'))+'</div><div class="url">'+esc(l.url)+'</div></div><button class="small" data-u="'+esc(l.url)+'"'+(l.url===qrOf?' disabled':'')+'>'+L('QR code')+'</button></div>':'<div class="url">'+esc(l.url)+'</div>'}).join('')||'<div class="sub">'+L('No cable address yet; it appears here when the link comes up.')+'</div>';
+if(s.name_url)h+=many?'<div class="link"><div class="grow"><div class="d">'+L('The same by name, on any of them')+'</div><div class="url">'+esc(s.name_url)+'</div></div></div>':'<div class="url">'+esc(s.name_url)+'</div>';
+if(h!==renderShare.links){renderShare.links=h;$('surls').innerHTML=h;$('surls').querySelectorAll('button').forEach(function(b){b.onclick=function(){qrOf=b.dataset.u;renderShare()}})}
+var q=(ls.filter(function(l){return l.url===qrOf})[0]||{}).qr;
+$('sqrof').textContent=many&&q?L('QR code of {0}',qrOf):'';
+$('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(q!==renderShare.qr){renderShare.qr=q;$('sqr').innerHTML=q||''}$('sqr').classList.toggle('hide',!q);
 var now=performance.now(),keep={};
 $('sact').innerHTML=act.map(function(x){var k=(x.upload?'u':'d')+x.peer+'/'+x.name,o=keep[k]=speeds[k]||[],l=o[o.length-1];
 if(l&&l[1]>x.done)o.length=0;o.push([now,x.done]);while(o.length>2&&now-o[1][0]>2000)o.shift();

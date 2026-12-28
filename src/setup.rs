@@ -3,7 +3,7 @@
 //!
 //! Windows: shows a UAC prompt, then adds inbound firewall rules for TCP
 //! (transfers), UDP (discovery) and TCP for `cablecopy web` limited to link-local peers
-//! (169.254.0.0/16, fe80::/10), and marks the USB4/Thunderbolt network as
+//! (169.254.0.0/16, fe80::/10) and the addresses of `web --dhcp`, and marks the USB4/Thunderbolt network as
 //! Private. macOS: checks the application firewall and the Thunderbolt Bridge
 //! service, and fixes them through the standard admin password dialog only if
 //! needed.
@@ -11,8 +11,13 @@
 use anyhow::{bail, Result};
 use std::process::Command;
 
-/// Link-local ranges the firewall rules are limited to.
-pub const REMOTE_SCOPE: &str = "169.254.0.0/16,fe80::/10";
+/// What the firewall rules are limited to: the link-local ranges and the
+/// few addresses that `web --dhcp` gives out ([`cablecopy::dhcp::host_ips`]).
+pub const REMOTE_SCOPE: &str =
+    "169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27";
+/// Made by `web --dhcp` while it runs; removed by it, or here if it was
+/// killed.
+pub const RULE_DHCP: &str = "cablecopy-dhcp";
 pub const RULE_TCP: &str = "cablecopy";
 pub const RULE_UDP: &str = "cablecopy-discovery";
 pub const RULE_WEB: &str = "cablecopy-web";
@@ -88,7 +93,7 @@ pub fn short_port_allowed() -> bool {
 pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> String {
     let udp = crate::discovery_port(port);
     let mut s = String::from("$ErrorActionPreference = 'Continue'\n");
-    for r in [RULE_TCP, RULE_UDP, RULE_WEB, RULE_WEB80]
+    for r in [RULE_TCP, RULE_UDP, RULE_WEB, RULE_WEB80, RULE_DHCP]
         .iter()
         .chain(&OLD_RULES)
     {
@@ -99,8 +104,9 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
     }
     if undo {
         s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80 (and those of the former names usb4xfer and tbxfer)'\n";
-        s += "foreach ($x in (Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'USB4|Thunderbolt' })) {\n\
+        s += "foreach ($x in (Get-NetAdapter)) {\n\
                 $i = Get-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue\n\
+                if ($x.InterfaceDescription -notmatch 'USB4|Thunderbolt' -and -not ($i.InterfaceMetric -eq 1 -and $x.MediaType -eq '802.3')) { continue }\n\
                 if ($i -and $i.AutomaticMetric -ne 'Enabled') {\n\
                   Set-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -AutomaticMetric Enabled\n\
                   Write-Output (\"restored the automatic IPv4 interface metric of '\" + $x.Name + \"'\")\n\
@@ -119,16 +125,16 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
     s += &format!(
         "New-NetFirewallRule -DisplayName {tcp} -Description 'cablecopy file transfer over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {tcpn}: inbound TCP {port} from link-local peers'\n\
+         Write-Output 'added firewall rule {tcpn}: inbound TCP {port} from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {udpr} -Description 'cablecopy peer discovery' \
          -Direction Inbound -Action Allow -Protocol UDP -LocalPort {udp} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {udpn}: inbound UDP {udp} from link-local peers'\n\
+         Write-Output 'added firewall rule {udpn}: inbound UDP {udp} from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {webr} -Description 'cablecopy web: browser downloads over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from link-local peers'\n\
+         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {web80r} -Description 'cablecopy web: address without a port' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web80} -Program {exe} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from link-local peers'\n",
+         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from the other end of a cable'\n",
         web80 = cablecopy::web::SHORT_PORT,
         web80r = ps_quote(RULE_WEB80),
         web80n = RULE_WEB80,
@@ -149,14 +155,19 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
               Write-Output (\"set network profile of '\" + $x.Name + \"' (\" + $x.InterfaceDescription + \") to Private\")\n\
             } catch { Write-Output (\"could not set profile of '\" + $x.Name + \"': \" + $_.Exception.Message) }\n\
           }\n";
+    let ours = metric_ifs
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     for i in metric_ifs {
         s += &format!(
             "try {{\n\
                Set-NetIPInterface -InterfaceIndex {i} -AddressFamily IPv4 -InterfaceMetric 1 -ErrorAction Stop\n\
-               Write-Output 'set the IPv4 interface metric of the USB4 link (ifIndex {i}) to 1, so 169.254.x.x goes over the cable (setup --undo restores automatic)'\n\
+               Write-Output 'set the IPv4 interface metric of the cable link (ifIndex {i}) to 1, so 169.254.x.x goes over the cable (setup --undo restores automatic)'\n\
              }} catch {{ Write-Output ('could not set the interface metric of ifIndex {i}: ' + $_.Exception.Message) }}\n\
              $r = @(Get-NetRoute -InterfaceIndex {i} -AddressFamily IPv4 -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue)\n\
-             $o = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue | Where-Object {{ $_.ifIndex -ne {i} }} | \
+             $o = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue | Where-Object {{ $_.ifIndex -notin @({ours}) }} | \
                ForEach-Object {{ $_.RouteMetric + (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4).InterfaceMetric }})\n\
              if ($r.Count -gt 0 -and $o.Count -gt 0 -and ($r[0].RouteMetric + 1) -ge ($o | Measure-Object -Minimum).Minimum) {{\n\
                try {{\n\
@@ -182,7 +193,7 @@ fn is_windows_admin() -> bool {
         .unwrap_or(false)
 }
 
-fn run_powershell(script: &str) -> Result<String> {
+pub(crate) fn run_powershell(script: &str) -> Result<String> {
     let out = Command::new("powershell")
         .args([
             "-NoProfile",
@@ -209,8 +220,8 @@ fn setup_windows(o: &Opts) -> Result<()> {
     };
     if o.elevated_log.is_none() && !metric_ifs.is_empty() {
         println!(
-            "another interface (Tailscale or a VPN?) claims 169.254.0.0/16 ahead of the USB4 link; \
-             setup will also set the USB4 link's IPv4 interface metric to 1 so browsers and other \
+            "another interface (Tailscale or a VPN?) claims 169.254.0.0/16 ahead of the cable; \
+             setup will also set the cable's IPv4 interface metric to 1 so browsers and other \
              programs reach the peer over the cable (--keep-metric to leave it)"
         );
     }
@@ -628,7 +639,7 @@ pub fn linux_plan(
     (notes, cmds)
 }
 
-fn have(cmd: &str) -> bool {
+pub(crate) fn have(cmd: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
@@ -694,13 +705,13 @@ fn setup_linux(o: &Opts) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn unsafe_geteuid() -> u32 {
+pub(crate) fn unsafe_geteuid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
 
 #[cfg(not(unix))]
-fn unsafe_geteuid() -> u32 {
+pub(crate) fn unsafe_geteuid() -> u32 {
     1
 }
 
@@ -789,10 +800,19 @@ mod tests {
     }
 
     #[test]
+    fn rules_cover_the_dhcp_addresses() {
+        for ip in cablecopy::dhcp::host_ips() {
+            let net = std::net::Ipv4Addr::from(u32::from(ip) & !31);
+            let scope = format!("{net}/27");
+            assert!(REMOTE_SCOPE.split(',').any(|s| s == scope), "{scope}");
+        }
+    }
+
+    #[test]
     fn windows_script_port_80_is_for_this_program() {
         let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
-            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
     }
 
@@ -800,13 +820,13 @@ mod tests {
     fn windows_script_scopes_rules_to_link_local() {
         let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains(
-            "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10'"
+            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains("-NetworkCategory Private"));
         assert!(!s.contains("InterfaceMetric"));

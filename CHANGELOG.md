@@ -1,8 +1,17 @@
 # Changes
 
-## Unreleased
+## v0.6.0
 
+- Several computers at once: with one on Ethernet and one on Thunderbolt (or two of either), each is now reached on its own cable. Before, both cables looked the same (`169.254.x.x`), so a page or a transfer could go to the wrong one.
+- cablecopy shows the name of every computer on a cable, also when it does not run cablecopy: in the app, in `cablecopy web`, `interfaces` and `doctor`. A computer whose firewall or settings hide its name is shown by its address.
+- The app and `cablecopy web` show one address for each cable, with the name of the computer it is for. The app has a QR code for each.
+- `cablecopy send` asks which computer when it finds more than one. In a script it stops with the list, as before.
+- `cablecopy doctor` lists the computers on each cable and tests every receiver it hears. On Windows, its VPN check names the cable it is about.
+- `cablecopy web --dhcp` (new, optional): on a direct cable, the address to open is always `http://192.168.67.1` and the other computer needs no setup. With several cables, each gets its own range of addresses. cablecopy gives out addresses only while it shares, only on those ports and only if no DHCP server is there. Asks for administrator rights. See docs/browser-mode.md.
+- On Windows, the firewall rules of `cablecopy setup` also accept the addresses `--dhcp` gives out (three blocks of 32 addresses). Run `cablecopy setup` again to get them.
 - The app, the share page and its key page are in Chinese for every Chinese locale (`zh-TW`, `zh-HK`, `zh-CN`, `zh`, ...), and in English for the others. The terminal commands stay in English.
+- Not solved: a browser on the computer with several cables, opening a page that one of the others shares. Its `169.254` address may go to the wrong cable, because a browser cannot choose one. Start `cablecopy web --dhcp` on the computer with the cables, or share from there.
+- No protocol change: v0.6.0 works with v0.5.x, v0.4.x, v0.3.x and v0.2.x machines.
 
 ## v0.5.0
 

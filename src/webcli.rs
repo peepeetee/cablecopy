@@ -4,6 +4,8 @@
 
 use crate::{default_dir, logln, start_listeners};
 use anyhow::{bail, Context, Result};
+use cablecopy::neighbors::{self, Cable, Neighbors};
+use cablecopy::netif::{self, Iface};
 use cablecopy::util::{gbps, hostname, human_bytes};
 use cablecopy::web::{self, WebConfig, WebServer};
 use std::collections::{HashMap, HashSet};
@@ -63,6 +65,45 @@ fn with_key_shown(srv: &WebServer, addrs: &[IpAddr]) -> bool {
     addrs.iter().any(|a| srv.asks_key_at(a))
 }
 
+/// The interface that has our address `ip`.
+fn cable_of(ip: &IpAddr) -> Option<Iface> {
+    netif::cables()
+        .into_iter()
+        .find(|i| i.addrs.iter().any(|a| a.ip == *ip))
+}
+
+/// On a cable with an address of --dhcp, that is the one to type. The
+/// 169.254 one works as well, but would only raise the question which.
+pub fn best_addrs(ifs: &[Iface], mut addrs: Vec<IpAddr>) -> Vec<IpAddr> {
+    addrs.retain(|a| {
+        !netif::is_link_local4(a)
+            || !ifs
+                .iter()
+                .any(|i| i.cable_ip.is_some() && i.addrs.iter().any(|x| x.ip == *a))
+    });
+    addrs
+}
+
+/// Say who is on a cable when that becomes known or changes later.
+fn tell_names(names: Arc<Neighbors>, mut told: Vec<Cable>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let now = neighbors::describe(&netif::cables(), &names);
+        for c in &now {
+            let named = names.on(c.ifindex).iter().any(|n| n.name.is_some());
+            if named
+                && !told
+                    .iter()
+                    .any(|t| t.ifindex == c.ifindex && t.who == c.who)
+            {
+                logln(format!("connected: {}", c.label()));
+                told.retain(|t| t.ifindex != c.ifindex);
+                told.push(c.clone());
+            }
+        }
+    });
+}
+
 pub struct WebArgs {
     pub paths: Vec<PathBuf>,
     pub port: u16,
@@ -73,6 +114,7 @@ pub struct WebArgs {
     pub key: Option<String>,
     pub any: bool,
     pub bind: Option<String>,
+    pub dhcp: Option<crate::dhcpcli::Wish>,
 }
 
 pub fn cmd_web(a: WebArgs) -> Result<()> {
@@ -86,6 +128,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         key,
         any,
         bind,
+        dhcp,
     } = a;
     let up = (!no_upload).then(|| upload_dir.unwrap_or_else(default_dir));
     let roots = if !paths.is_empty() {
@@ -121,6 +164,20 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     })?;
     let key = srv.key().to_string();
 
+    let names = Neighbors::watch();
+    // First, so that the address is there when the listeners start.
+    let with_dhcp = match dhcp {
+        Some(wish) => {
+            let names = names.clone();
+            crate::dhcpcli::start(wish, move |port, ip, name| {
+                if let Some(i) = netif::name_to_index(port) {
+                    names.learn(i, ip.into(), name, true);
+                }
+            })?
+        }
+        None => false,
+    };
+
     // Remember the IPv4 addresses we listen on; once the instructions are
     // printed, announce links that come up later.
     let v4: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
@@ -134,7 +191,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
             bind.as_deref(),
             move |ln| s2.serve(ln),
             Arc::new(move |a: &SocketAddr| {
-                logln(format!("listening on {}", cablecopy::netif::dial_string(a)));
+                logln(format!("listening on {}", netif::dial_string(a)));
                 if a.is_ipv4() {
                     v4.lock().unwrap().push(*a);
                     if shown.load(Ordering::Relaxed) {
@@ -143,7 +200,13 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
                         } else {
                             String::new()
                         };
-                        logln(format!("now also at {}{key}", url(a.ip(), port)));
+                        let at = cable_of(&a.ip()).map_or(String::new(), |i| {
+                            format!(
+                                " on {}",
+                                neighbors::describe(&[i], &Neighbors::default())[0].port
+                            )
+                        });
+                        logln(format!("now also at {}{at}{key}", url(a.ip(), port)));
                     }
                 }
             }),
@@ -152,7 +215,11 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     listen(port)?;
     // Port 80 as well, so there is no port to type. It may be taken or need
     // root; the addresses then keep their port.
-    if port == web::WEB_PORT && !any && bind.is_none() && crate::setup::short_port_allowed() {
+    if port == web::WEB_PORT
+        && !any
+        && bind.is_none()
+        && (with_dhcp || crate::setup::short_port_allowed())
+    {
         let _ = listen(web::SHORT_PORT);
     }
 
@@ -174,9 +241,10 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         true => web::SHORT_PORT,
         false => port,
     };
+    let ifs = netif::list().unwrap_or_default();
     // With --any we listen on 0.0.0.0: list the link addresses instead.
     let shown_addrs: Vec<IpAddr> = if addrs.iter().any(|a| a.is_unspecified()) {
-        let c = cablecopy::netif::candidates().unwrap_or_default();
+        let c = netif::candidates().unwrap_or_default();
         let v: Vec<IpAddr> = c.iter().filter_map(|i| i.ipv4()).map(IpAddr::V4).collect();
         if v.is_empty() {
             vec![IpAddr::from([127, 0, 0, 1])]
@@ -184,27 +252,72 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
             v
         }
     } else {
-        addrs
+        best_addrs(&ifs, addrs)
+    };
+    // Who is at the other ends? Their answers take a moment.
+    let cables = netif::cables();
+    let until = Instant::now() + Duration::from_millis(2500);
+    while !cables.is_empty()
+        && Instant::now() < until
+        && !cables
+            .iter()
+            .all(|c| names.on(c.index).iter().any(|n| n.name.is_some()))
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let labels = neighbors::describe(&cables, &names);
+    let label_of = |ip: &IpAddr| {
+        let i = ifs.iter().find(|i| i.addrs.iter().any(|a| a.ip == *ip))?;
+        labels.iter().find(|c| c.ifindex == i.index)
     };
     println!();
     if shown_addrs.is_empty() {
         println!("  No cable link IPv4 address yet. Plug in the cable; the address will be");
         println!("  printed here when the link comes up (or use --any).");
     } else {
-        println!("  On the other computer, open this in a browser:");
-        println!();
-        for a in &shown_addrs {
-            println!("      {}", url(a, port_at(a)));
+        if let [one] = &shown_addrs[..] {
+            match label_of(one).filter(|c| !c.who.is_empty()) {
+                Some(c) => println!(
+                    "  On the other computer ({}), open this in a browser:",
+                    c.label()
+                ),
+                None => println!("  On the other computer, open this in a browser:"),
+            }
+            println!();
+            println!("      {}", url(one, port_at(one)));
+        } else {
+            println!("  Open this in a browser on the other computers. Each has its own address:");
+            for a in &shown_addrs {
+                println!();
+                println!(
+                    "    {}",
+                    label_of(a).map_or("Other link".into(), |c| c.label())
+                );
+                println!("      {}", url(a, port_at(a)));
+            }
+            println!();
         }
         if let Some(n) = mdns_here(&shown_addrs) {
             println!(
-                "      {}   (the same by name)",
-                url(n, port_at(&shown_addrs[0]))
+                "      {}   (the same by name{})",
+                url(n, port_at(&shown_addrs[0])),
+                if shown_addrs.len() > 1 {
+                    ", on any of them"
+                } else {
+                    ""
+                }
             );
         }
         if !short.is_empty() {
             println!();
             println!("  If it does not load, add :{port} to the end of the address.");
+        }
+        if with_dhcp && !shown_addrs.iter().any(netif::is_link_local4) {
+            println!();
+            println!(
+                "  If the other computer has no connection after a few seconds, unplug the cable"
+            );
+            println!("  and plug it in again.");
         }
     }
     println!();
@@ -214,16 +327,22 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         println!("  No key is needed on a direct cable (--with-key asks for one).");
     }
     println!();
-    println!("  If the page does not load from a Windows PC running Tailscale (or another VPN),");
-    println!(
-        "  the VPN is taking 169.254.x.x traffic. Fix: `cablecopy setup` on that PC, or in an"
-    );
-    println!("  admin PowerShell there:");
-    println!("      {}", crate::doctor::WIN_METRIC_FIX_ANY);
-    println!("  `cablecopy doctor` on either side checks the route and the firewall.");
-    println!();
-    crate::doctor::web_route_hint();
+    // Only the 169.254 range has rivals: --dhcp picks a free one.
+    if shown_addrs.iter().all(netif::is_link_local4) {
+        println!(
+            "  If the page does not load from a Windows PC running Tailscale (or another VPN),"
+        );
+        println!(
+            "  the VPN is taking 169.254.x.x traffic. Fix: `cablecopy setup` on that PC, or in an"
+        );
+        println!("  admin PowerShell there:");
+        println!("      {}", crate::doctor::WIN_METRIC_FIX_ANY);
+        println!("  `cablecopy doctor` on either side checks the route and the firewall.");
+        println!();
+        crate::doctor::web_route_hint();
+    }
     shown.store(true, Ordering::Relaxed);
+    tell_names(names, labels);
 
     progress_loop(&srv, tty)
 }

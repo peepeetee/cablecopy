@@ -10,13 +10,16 @@ when the browser prefers Chinese (any `zh` locale), else in English.
 - **Share via browser** (the first tab): starts [browser mode](browser-mode.md)
   for a computer without cablecopy and shows the address to type there, and the
   key where one is asked (IPv4 addresses and the mDNS name; browsers cannot open
-  IPv6 link-local addresses). Choose or drop the files and folders to share; with
+  IPv6 link-local addresses). With several computers plugged in there is one
+  address for each, with its name and its own QR code. Choose or drop the files and folders to share; with
   none chosen it shares the receive folder. The list, uploads on or off, the key
   and what to do with an upload that is already here can be changed while
   sharing. Dropped items are shared while the window is open.
 - **Machines on the cable**: every cablecopy receiver discovery finds, with its
-  OS, addresses, MTU (and a warning when it does not match), key, and
+  cable, OS, addresses, MTU (and a warning when it does not match), key, and
   whether it is paired with this machine. "Other address" sends anywhere.
+  Computers on a cable without a cablecopy receiver are listed below, by name
+  where they tell it.
 - **Pairing**: show a 6-digit code here, or type the code the other machine
   shows.
 - **Send**: "Choose files…" / "Choose folder…" open the system file dialog

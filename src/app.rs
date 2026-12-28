@@ -20,6 +20,7 @@ use cablecopy::client::{self, Security, SendOptions, DEFAULT_STREAMS};
 use cablecopy::connect::{self, Target};
 use cablecopy::discovery::{self, Beacon};
 use cablecopy::dropped::{DroppedFile, Hub};
+use cablecopy::neighbors::{self, Cable, Neighbor, Neighbors};
 use cablecopy::netif;
 use cablecopy::plan::DEFAULT_CHUNK_SIZE;
 use cablecopy::proto;
@@ -114,6 +115,15 @@ impl Drop for Listeners {
     }
 }
 
+/// The same address on the same interface, whatever the port.
+fn same_place(a: &SocketAddr, b: &SocketAddr) -> bool {
+    let zone = |x: &SocketAddr| match x {
+        SocketAddr::V6(v) => v.scope_id(),
+        _ => 0,
+    };
+    a.ip() == b.ip() && zone(a) == zone(b)
+}
+
 type Handler = Arc<dyn Fn(TcpStream) + Send + Sync>;
 
 /// Listen on `bind`, or on the Thunderbolt addresses (re-scanned every 3 s
@@ -124,41 +134,40 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
     let addrs: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
     let start = {
         let (stop, addrs, handler) = (stop.clone(), addrs.clone(), handler.clone());
-        move |a: SocketAddr| -> io::Result<()> {
-            let ln = TcpListener::bind(a)?;
-            ln.set_nonblocking(true)?;
-            addrs.lock().unwrap().push(ln.local_addr()?);
-            let (stop, handler, addrs) = (stop.clone(), handler.clone(), addrs.clone());
-            std::thread::spawn(move || {
-                let me = ln.local_addr().ok();
-                while !stop.load(Ordering::SeqCst) {
-                    match ln.accept() {
-                        Ok((s, _)) => {
-                            // Accepted sockets inherit non-blocking on BSDs.
-                            let _ = s.set_nonblocking(false);
-                            let h = handler.clone();
-                            std::thread::spawn(move || h(s));
+        move |a: SocketAddr, ifindex: u32| -> io::Result<()> {
+            let lns = connect::listen(a, ifindex)?;
+            addrs.lock().unwrap().push(lns[0].local_addr()?);
+            for ln in lns {
+                ln.set_nonblocking(true)?;
+                let (stop, handler, addrs) = (stop.clone(), handler.clone(), addrs.clone());
+                std::thread::spawn(move || {
+                    let me = ln.local_addr().ok();
+                    while !stop.load(Ordering::SeqCst) {
+                        match ln.accept() {
+                            Ok((s, _)) => {
+                                // Accepted sockets inherit non-blocking on BSDs.
+                                let _ = s.set_nonblocking(false);
+                                let h = handler.clone();
+                                std::thread::spawn(move || h(s));
+                            }
+                            Err(_) => std::thread::sleep(Duration::from_millis(50)),
                         }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50))
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
                     }
-                }
-                addrs.lock().unwrap().retain(|x| Some(*x) != me);
-            });
+                    addrs.lock().unwrap().retain(|x| Some(*x) != me);
+                });
+            }
             Ok(())
         }
     };
     if let Some(b) = bind {
         for a in netif::resolve(&netif::with_port(b, port))? {
-            start(a).with_context(|| format!("listen on {}", netif::dial_string(&a)))?;
+            start(a, 0).with_context(|| format!("listen on {}", netif::dial_string(&a)))?;
         }
         return Ok(Listeners { stop, addrs });
     }
     let mut in_use = None;
-    for a in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
-        if let Err(e) = start(a) {
+    for (a, i) in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
+        if let Err(e) = start(a, i) {
             if e.kind() == io::ErrorKind::AddrInUse {
                 in_use = Some(a);
             }
@@ -180,9 +189,9 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
                 break;
             }
             let have = addrs2.lock().unwrap().clone();
-            for a in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
-                if !have.iter().any(|h| h.ip() == a.ip()) {
-                    let _ = start(a);
+            for (a, i) in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
+                if !have.iter().any(|h| same_place(h, &a)) {
+                    let _ = start(a, i);
                 }
             }
         }
@@ -312,6 +321,8 @@ pub struct App {
     token: String,
     port: Mutex<u16>,
     peers: Mutex<Vec<Seen>>,
+    /// Who is at the other ends of the cables, with or without cablecopy.
+    names: Arc<Neighbors>,
     receive: Mutex<Option<Receiving>>,
     recv_dir: Mutex<PathBuf>,
     recv_error: Mutex<String>,
@@ -467,7 +478,12 @@ impl App {
             .map(|b| format!("{b:02x}"))
             .collect();
         let dir = cfg.dir.clone();
+        let names = match cfg.discovery {
+            true => Neighbors::watch(),
+            false => Arc::default(),
+        };
         Arc::new(App {
+            names,
             cfg,
             token,
             port: Mutex::new(0),
@@ -556,6 +572,10 @@ impl App {
                     if p.is_self(&me, &local) {
                         continue;
                     }
+                    for t in p.targets.iter().filter(|t| t.ifindex != 0) {
+                        self.names
+                            .learn(t.ifindex, t.addr.ip(), Some(&p.beacon.host), true);
+                    }
                     match ps.iter_mut().find(|s| s.beacon.id == p.beacon.id) {
                         Some(s) => {
                             s.last = Instant::now();
@@ -600,8 +620,11 @@ impl App {
 
     fn peers_json(&self) -> Vec<Value> {
         let ps = self.peers.lock().unwrap();
+        let cables = neighbors::describe(&self.names.cables(), &self.names);
         ps.iter()
             .map(|s| {
+                let on = |c: &&Cable| s.targets.iter().any(|t| t.ifindex == c.ifindex);
+                let cable = cables.iter().find(on).map(|c| c.port.as_str());
                 let paired = s.id.and_then(|id| self.cfg.auth.peer(&id));
                 let lm = crate::local_mtu(&s.iface);
                 json!({
@@ -614,12 +637,38 @@ impl App {
                         .map(Target::dial_string).unwrap_or_default(),
                     "addrs": s.targets.iter().map(Target::describe).collect::<Vec<_>>(),
                     "iface": s.iface,
+                    "cable": cable.unwrap_or_default(),
                     "mtu": s.beacon.mtu,
                     "local_mtu": lm,
                     "mtu_warning": discovery::mtu_mismatch(lm, s.beacon.mtu).unwrap_or_default(),
                     "key": s.id.map(|i| auth::fingerprint(&i)).unwrap_or_default(),
                     "paired": paired.is_some(),
                     "seen": s.last.elapsed().as_secs_f64(),
+                })
+            })
+            .collect()
+    }
+
+    /// Computers on the cables that are not in [`Self::peers_json`]: they do
+    /// not run cablecopy, or do not receive.
+    fn others_json(&self) -> Vec<Value> {
+        let ps = self.peers.lock().unwrap();
+        let known = |n: &Neighbor| {
+            ps.iter()
+                .flat_map(|s| &s.targets)
+                .any(|t| t.ifindex == n.ifindex && n.ips.contains(&t.addr.ip()))
+        };
+        let cables = neighbors::describe(&self.names.cables(), &self.names);
+        cables
+            .iter()
+            .flat_map(|c| {
+                let v = self.names.on(c.ifindex).into_iter();
+                v.filter(|n| !known(n)).map(|n| {
+                    json!({
+                        "name": n.name,
+                        "addr": n.ip().map(|i| i.to_string()),
+                        "cable": c.port,
+                    })
                 })
             })
             .collect()
@@ -1192,27 +1241,49 @@ impl App {
         let key = s.web.key().to_string();
         // IPv4 only: a browser cannot use an IPv6 link-local address (no
         // zone in URLs). Plus the mDNS name where it resolves to the link.
+        let cables = self.names.cables();
         let v4: Vec<SocketAddr> = s.ls.addrs().into_iter().filter(|a| a.is_ipv4()).collect();
+        let best = crate::webcli::best_addrs(&cables, v4.iter().map(|a| a.ip()).collect());
+        let v4: Vec<SocketAddr> = v4.into_iter().filter(|a| best.contains(&a.ip())).collect();
         let short = s.short.as_ref().map(|l| l.addrs()).unwrap_or_default();
         let port_at = |a: &SocketAddr| match short.iter().any(|x| x.ip() == a.ip()) {
             true => web::SHORT_PORT,
             false => a.port(),
         };
+        let mut name_url = None;
         let mut urls: Vec<String> = v4
             .iter()
             .map(|a| crate::webcli::url(a.ip(), port_at(a)))
             .collect();
         // For the QR code: nothing to type, so the key is in it.
-        let first = v4.first().map(|a| {
+        let qr = |a: &SocketAddr| {
             let u = crate::webcli::url(a.ip(), port_at(a));
-            match s.web.asks_key_at(&a.ip()) {
+            web::qr_svg(&match s.web.asks_key_at(&a.ip()) {
                 true => format!("{u}/?k={key}"),
                 false => u,
-            }
-        });
+            })
+        };
+        // One address for each cable, and who is on it.
+        let labels = neighbors::describe(&cables, &self.names);
+        let links: Vec<Value> = v4
+            .iter()
+            .map(|a| {
+                let on = cables
+                    .iter()
+                    .find(|c| c.addrs.iter().any(|x| x.ip == a.ip()))
+                    .and_then(|c| labels.iter().find(|l| l.ifindex == c.index));
+                json!({
+                    "label": on.map(Cable::label),
+                    "url": crate::webcli::url(a.ip(), port_at(a)),
+                    "qr": qr(a),
+                })
+            })
+            .collect();
         let asks = v4.iter().any(|a| s.web.asks_key_at(&a.ip()));
         if let (Some(n), Some(a)) = (s.mdns.lock().unwrap().as_ref(), v4.first()) {
-            urls.push(crate::webcli::url(n, port_at(a)));
+            let u = crate::webcli::url(n, port_at(a));
+            urls.push(u.clone());
+            name_url = Some(u);
         }
         let active: Vec<Value> = s
             .web
@@ -1223,8 +1294,6 @@ impl App {
                        "done": x.done.load(Ordering::Relaxed), "peer": x.peer})
             })
             .collect();
-        // For docs or a device on the same link: phones rarely are on it.
-        let qr = first.map(|u| web::qr_svg(&u));
         let recent: Vec<Value> = s
             .web
             .recent()
@@ -1237,7 +1306,8 @@ impl App {
         out["on"] = true.into();
         out["key"] = json!(asks.then_some(key));
         out["urls"] = json!(urls);
-        out["qr"] = json!(qr);
+        out["links"] = json!(links);
+        out["name_url"] = json!(name_url);
         out["active"] = json!(active);
         out["recent"] = json!(recent);
         out
@@ -1264,6 +1334,7 @@ impl App {
                 "key": p.id_bytes().map(|i| auth::fingerprint(&i)).unwrap_or_default(),
             })).collect::<Vec<_>>(),
             "peers": self.peers_json(),
+            "others": self.others_json(),
             "discovery": self.cfg.discovery,
             "receive": self.receive_json(),
             "pairing": self.pairing_json(),

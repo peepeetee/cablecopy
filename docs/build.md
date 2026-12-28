@@ -27,6 +27,9 @@ clippy with `-D warnings` and the tests on Ubuntu, Windows and macOS on
 every push, then builds release binaries for Linux (x86_64 musl), Windows
 and macOS (arm64) as downloadable artifacts.
 
+`sudo scripts/test-cables.sh target/debug/cablecopy` tests `web --dhcp`,
+and one computer with two cables, between simulated computers on Linux.
+
 ## Texts and languages
 
 English is written in place, as `L('...')` in the scripts of the pages.

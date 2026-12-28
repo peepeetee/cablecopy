@@ -1,6 +1,6 @@
 [package]
 name = "cablecopy"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Fast file transfer between two computers joined by one cable: USB4 / Thunderbolt or direct Ethernet (macOS, Windows, Linux)"
@@ -40,6 +40,7 @@ windows-sys = { version = "0.60", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Storage_FileSystem",
+    "Win32_System_IO",
 ] }
 
 [dev-dependencies]

@@ -4,6 +4,7 @@
 use anyhow::Result;
 use cablecopy::connect::{self, Target};
 use cablecopy::discovery;
+use cablecopy::neighbors::{self, Neighbors};
 use cablecopy::netif::{self, Iface, Kind};
 use cablecopy::proto::{self, HelloAck};
 use std::net::{IpAddr, TcpStream};
@@ -83,7 +84,7 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
             addrs.join(" ")
         );
         if it.kind == Kind::Direct && it.up && it.running {
-            c.ok(format!("{line} (direct cable: only link-local addresses)"));
+            c.ok(format!("{line} ({})", it.reason));
         } else if it.up && it.running {
             c.ok(line);
         } else if !it.members.is_empty() || !it.addrs.is_empty() {
@@ -120,17 +121,54 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
         offloads(&mut c, &tb);
     }
 
+    println!("Computers on the cables");
+    let names = Neighbors::once();
+    let cables = netif::cables();
+    for (it, d) in cables.iter().zip(neighbors::describe(&cables, &names)) {
+        let on = names.on(it.index);
+        if on.is_empty() {
+            c.info(format!(
+                "{}: nobody seen yet (is the computer there awake, and has it an address?)",
+                d.port
+            ));
+        }
+        for n in on {
+            let at: Vec<String> = n.ips.iter().map(|i| i.to_string()).collect();
+            let name = n.name.as_deref().unwrap_or("a computer that gives no name");
+            c.ok(format!("{}: {name} ({})", d.port, at.join(", ")));
+        }
+    }
+    if cables.is_empty() {
+        c.info("no direct cable to another computer is up".into());
+    }
+
     println!("Routes");
     routes(&mut c, &tb);
+    let shared: Vec<&Iface> = cables
+        .iter()
+        .filter(|i| i.addrs.iter().any(|a| netif::is_link_local4(&a.ip)) && i.cable_ip.is_none())
+        .collect();
+    if shared.len() > 1 {
+        let ports: Vec<&str> = shared.iter().map(|i| i.name.as_str()).collect();
+        c.info(format!(
+            "{} cables share the addresses 169.254.x.x ({}). cablecopy finds the right one for each \
+             computer, and the pages it shares here work on all of them. Other programs on this \
+             computer, such as a browser that opens a page shared by one of the others, go to one of \
+             the cables only. `cablecopy web --dhcp` here gives each cable its own addresses",
+            shared.len(),
+            ports.join(", ")
+        ));
+    }
 
     println!("Peer");
     let (me, local) = (cablecopy::util::hostname(), discovery::local_ips());
-    let mut targets: Vec<Target> = Vec::new();
+    // One entry for each computer.
+    let mut targets: Vec<Vec<Target>> = Vec::new();
     match to.filter(|t| !crate::is_auto(t)) {
         Some(t) => {
             let t = netif::with_port(&t, port);
             match connect::targets_for(&t) {
-                Ok(ts) => targets = ts,
+                Ok(ts) => targets.push(ts),
                 Err(e) => c.bad(format!("cannot resolve {t}: {e}")),
             }
         }
@@ -174,22 +212,11 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
                 }
                 let others: Vec<&cablecopy::discovery::Peer> =
                     peers.iter().filter(|p| !p.is_self(&me, &local)).collect();
-                if let Some(p) = others.first() {
-                    targets = p.targets.clone();
-                    c.info(format!(
-                        "testing {} ({}), picked automatically as `send --to auto` would",
-                        p.beacon.host, p.beacon.os
-                    ));
-                    if others.len() > 1 {
-                        c.hmm(format!(
-                            "{} other receivers heard; testing {} (pick with --to)",
-                            others.len(),
-                            p.beacon.host
-                        ));
-                    }
+                if !others.is_empty() {
+                    targets = others.iter().map(|p| p.targets.clone()).collect();
                 } else if let Some(p) = peers.first() {
                     c.hmm("only this machine's own beacon was heard; testing it locally".into());
-                    targets = p.targets.clone();
+                    targets.push(p.targets.clone());
                 }
                 if peers.is_empty() {
                     c.hmm(format!(
@@ -201,8 +228,8 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
             Err(e) => c.hmm(format!("discovery listen failed: {e}")),
         },
     }
-    if !targets.is_empty() {
-        test_targets(&mut c, &targets, port);
+    for ts in &targets {
+        test_targets(&mut c, ts, port);
     }
 
     println!("Firewall");
@@ -219,6 +246,11 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
     for t in targets {
         let start = Instant::now();
         match connect::connect(t, Duration::from_secs(3)) {
+            // A typed address is tried on every cable, and is on one.
+            Err(e) if targets.iter().filter(|o| o.addr == t.addr).count() > 1 => {
+                c.info(format!("not reached at {}: {e}", t.describe()));
+                continue;
+            }
             Err(e) => c.hmm(format!("cannot connect to {}: {e}", t.describe())),
             Ok(s) => match hello(s) {
                 Ok(ack) => {
@@ -244,7 +276,7 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
             let plain = Target::unbound(t.addr);
             if connect::connect(&plain, Duration::from_secs(2)).is_err() {
                 c.hmm(format!(
-                    "{} is unreachable without pinning to the Thunderbolt interface: another \
+                    "{} is unreachable without pinning to its cable: another \
                      interface claims 169.254.0.0/16 (see Routes). cablecopy pins its connections, \
                      but other programs (ping, SMB) will go the wrong way",
                     t.addr.ip()
@@ -365,35 +397,30 @@ pub fn parse_mac_routes(out: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Windows: the best 169.254.0.0/16 metric on the Thunderbolt link and the
-/// other interfaces that tie or beat it. `None` if the link has no route.
-pub fn win_route_rivals(rs: &[WinRoute], tb: &[Iface]) -> Option<(u32, Vec<String>)> {
-    let is_tb = |name: &str, idx: u32| {
+/// Windows: the cable that has 169.254.0.0/16 (the one with the lowest
+/// metric: what other programs send goes there, however many cables there
+/// are) and the interfaces other than cables that tie or beat it. `None` if
+/// no cable has a route.
+pub fn win_route_rivals<'a>(rs: &'a [WinRoute], tb: &[Iface]) -> Option<(&'a WinRoute, String)> {
+    let is_tb = |r: &WinRoute| {
         tb.iter()
-            .any(|i| i.name == name || (idx != 0 && i.index == idx))
+            .any(|i| i.name == r.alias || (r.ifindex != 0 && i.index == r.ifindex))
     };
-    let best = rs
+    let best = rs.iter().filter(|r| is_tb(r)).min_by_key(|r| r.metric)?;
+    let rivals: Vec<String> = rs
         .iter()
-        .filter(|r| is_tb(&r.alias, r.ifindex))
-        .map(|r| r.metric)
-        .min()?;
-    let rivals = rs
-        .iter()
-        .filter(|r| !is_tb(&r.alias, r.ifindex) && r.metric <= best)
+        .filter(|r| !is_tb(r) && r.metric <= best.metric)
         .map(|r| format!("{} (metric {})", r.alias, r.metric))
         .collect();
-    Some((best, rivals))
+    Some((best, rivals.join(", ")))
 }
 
-/// The admin PowerShell line that makes the USB4 link win 169.254.0.0/16.
-pub fn win_metric_fix(tb: &[Iface]) -> String {
-    match tb.iter().find(|i| i.index != 0 && !i.addrs.is_empty()) {
-        Some(t) => format!(
-            "Set-NetIPInterface -InterfaceIndex {} -AddressFamily IPv4 -InterfaceMetric 1",
-            t.index
-        ),
-        None => WIN_METRIC_FIX_ANY.to_string(),
-    }
+/// The admin PowerShell line that makes this cable win 169.254.0.0/16.
+pub fn win_metric_fix(cable: &WinRoute) -> String {
+    format!(
+        "Set-NetIPInterface -InterfaceIndex {} -AddressFamily IPv4 -InterfaceMetric 1",
+        cable.ifindex
+    )
 }
 
 /// The same fix without knowing the interface index (for the other PC).
@@ -401,8 +428,8 @@ pub const WIN_METRIC_FIX_ANY: &str =
     "Get-NetAdapter | ? InterfaceDescription -match 'USB4|Thunderbolt' | \
     % { Set-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -InterfaceMetric 1 }";
 
-/// Windows: the USB4 interfaces whose IPv4 metric `setup` should lower
-/// because another interface claims 169.254.0.0/16 ahead of them.
+/// Windows: the cables whose IPv4 metric `setup` should lower
+/// because another interface claims 169.254.0.0/16 ahead of all of them.
 pub fn win_metric_targets() -> Vec<u32> {
     if !cfg!(windows) {
         return Vec::new();
@@ -419,20 +446,11 @@ pub fn win_metric_targets() -> Vec<u32> {
     metric_targets(&parse_win_routes(&out), &tb)
 }
 
-/// The Thunderbolt interfaces with a 169.254.0.0/16 route, if another
-/// interface ties or beats the best of them.
+/// The best cable, if another interface ties or beats it. Only that one: two
+/// cables with the same metric would leave it to chance where a browser goes.
 pub fn metric_targets(rs: &[WinRoute], tb: &[Iface]) -> Vec<u32> {
     match win_route_rivals(rs, tb) {
-        Some((_, rivals)) if !rivals.is_empty() => {
-            let mut v: Vec<u32> = rs
-                .iter()
-                .filter(|r| tb.iter().any(|i| i.name == r.alias || i.index == r.ifindex))
-                .map(|r| r.ifindex)
-                .collect();
-            v.sort();
-            v.dedup();
-            v
-        }
+        Some((best, rivals)) if !rivals.is_empty() => vec![best.ifindex],
         _ => Vec::new(),
     }
 }
@@ -455,10 +473,11 @@ pub fn web_route_hint() {
     if let Some((best, rivals)) = win_route_rivals(&parse_win_routes(&out), &tb) {
         if !rivals.is_empty() {
             println!(
-                "warning: {} claims 169.254.0.0/16 ahead of the USB4 link (metric {best}); replies to the \
+                "warning: {rivals} claims 169.254.0.0/16 ahead of the cable link {} (metric {}); replies to the \
                  browser may go there.\n  fix: run `cablecopy setup` (or in an admin PowerShell: {})",
-                rivals.join(", "),
-                win_metric_fix(&tb)
+                best.alias,
+                best.metric,
+                win_metric_fix(best)
             );
         }
     }
@@ -566,12 +585,16 @@ fn offloads(c: &mut Checker, tb: &[Iface]) {
     const ONE_THREAD: &str =
         "receive on this PC is limited to one kernel thread (~10 Gb/s on this link)";
     for o in &os {
-        let name = tb
-            .iter()
-            .find(|i| i.index == o.ifindex)
+        let port = tb.iter().find(|i| i.index == o.ifindex);
+        // An Ethernet port is too slow for one thread to matter.
+        let fast = port.is_none_or(|i| i.kind == Kind::Thunderbolt);
+        let name = port
             .map(|i| i.name.clone())
             .unwrap_or_else(|| format!("ifIndex {}", o.ifindex));
         match o.rss {
+            Some(false) | None if !fast => {
+                c.info(format!("{name}: no RSS (receive side scaling)"));
+            }
             None => c.hmm(format!(
                 "{name}: the driver has no RSS (receive side scaling): {ONE_THREAD}"
             )),
@@ -623,21 +646,22 @@ fn routes(c: &mut Checker, tb: &[Iface]) {
             ));
         }
         match win_route_rivals(&rs, tb) {
-            None => c.hmm("no 169.254.0.0/16 route on the USB4 interface".into()),
-            Some((_, rivals)) if rivals.is_empty() => {
-                c.ok("the USB4 interface has the best 169.254.0.0/16 route".into())
-            }
+            None => c.hmm("no 169.254.0.0/16 route on a cable link".into()),
+            Some((best, rivals)) if rivals.is_empty() => c.ok(format!(
+                "the cable link {} has the best 169.254.0.0/16 route",
+                best.alias
+            )),
             Some((best, rivals)) => {
                 c.hmm(format!(
-                    "{} claims 169.254.0.0/16 ahead of the USB4 link (metric {best}): unpinned IPv4 to the \
-                     peer goes there. cablecopy pins its sockets to the USB4 interface, so transfers still \
+                    "{rivals} claims 169.254.0.0/16 ahead of the cable link {} (metric {}): unpinned IPv4 to the \
+                     peer goes there. cablecopy pins its sockets to the cable, so transfers still \
                      work, but a browser (cablecopy web) cannot pin and will not reach the peer",
-                    rivals.join(", ")
+                    best.alias, best.metric
                 ));
                 c.info(format!(
                     "to fix it for browsers and other programs: run `cablecopy setup` (it lowers the \
-                     USB4 interface metric; `setup --undo` restores it). By hand, in an admin PowerShell: {}",
-                    win_metric_fix(tb)
+                     metric of the cable link; `setup --undo` restores it). By hand, in an admin PowerShell: {}",
+                    win_metric_fix(best)
                 ));
             }
         }
@@ -889,7 +913,7 @@ fn firewall(c: &mut Checker, port: u16) {
                 c.hmm(format!(
                     "no firewall rule allows inbound {proto_name} {p} for cablecopy (the USB4 link is usually classed as a Public network)"
                 ));
-                c.info("run `cablecopy setup`: one UAC prompt adds link-local-only rules and sets the link to Private".into());
+                c.info("run `cablecopy setup`: one UAC prompt adds rules for the cable only and sets the link to Private".into());
             }
         }
     } else {
@@ -1019,6 +1043,17 @@ Ok.
         let fine = parse_win_routes("7|Ethernet 5|256|1\n12|Tailscale|256|5\n");
         assert!(metric_targets(&fine, &tb).is_empty());
         assert!(metric_targets(&parse_win_routes("12|Tailscale|0|5\n"), &tb).is_empty());
+        // Of two cables only the better one counts.
+        let mut e = Iface::new("Ethernet");
+        e.index = 9;
+        let two = vec![tb[0].clone(), e];
+        let tie = parse_win_routes("7|Ethernet 5|256|15\n9|Ethernet|256|15\n");
+        assert!(metric_targets(&tie, &two).is_empty());
+        let one = parse_win_routes("9|Ethernet|256|25\n7|Ethernet 5|256|1\n12|Tailscale|256|5\n");
+        assert!(metric_targets(&one, &two).is_empty());
+        let none = parse_win_routes("9|Ethernet|256|25\n7|Ethernet 5|256|15\n12|Tailscale|256|5\n");
+        assert_eq!(metric_targets(&none, &two), vec![7]);
+        assert!(win_metric_fix(win_route_rivals(&none, &two).unwrap().0).contains("Index 7 "));
     }
 
     #[test]

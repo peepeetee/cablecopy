@@ -77,9 +77,23 @@ pub fn getifaddrs_list() -> io::Result<Vec<Iface>> {
                 });
             }
             #[cfg(target_os = "macos")]
-            libc::AF_LINK if !ifa.ifa_data.is_null() => {
-                let d = unsafe { &*(ifa.ifa_data as *const libc::if_data) };
-                out[pos].mtu = d.ifi_mtu;
+            libc::AF_LINK => {
+                if !ifa.ifa_data.is_null() {
+                    let d = unsafe { &*(ifa.ifa_data as *const libc::if_data) };
+                    out[pos].mtu = d.ifi_mtu;
+                }
+                // The name comes first in sdl_data, then the address; the
+                // whole may be longer than the declared struct.
+                let sdl = ifa.ifa_addr as *const libc::sockaddr_dl;
+                let (nlen, alen) = unsafe { ((*sdl).sdl_nlen, (*sdl).sdl_alen) };
+                if alen == 6 {
+                    let mut mac = [0u8; 6];
+                    unsafe {
+                        let data = std::ptr::addr_of!((*sdl).sdl_data) as *const u8;
+                        std::ptr::copy_nonoverlapping(data.add(nlen as usize), mac.as_mut_ptr(), 6);
+                    }
+                    out[pos].mac = Some(mac);
+                }
             }
             _ => {}
         }
@@ -103,4 +117,87 @@ pub fn index_to_name(idx: u32) -> Option<String> {
         return None;
     }
     Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+}
+
+/// Run a system tool that must succeed; its output, or its error as ours.
+pub fn run(cmd: &str, args: &[&str]) -> io::Result<String> {
+    let o = std::process::Command::new(cmd).args(args).output()?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    Err(io::Error::other(format!(
+        "{cmd} {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&o.stderr).trim()
+    )))
+}
+
+/// The system's own lookup of the name of `ip`, which may take seconds.
+pub fn name_of(ip: &IpAddr, ifindex: u32) -> Option<String> {
+    let sa: socket2::SockAddr = match ip {
+        IpAddr::V4(v) => std::net::SocketAddrV4::new(*v, 0).into(),
+        IpAddr::V6(v) => std::net::SocketAddrV6::new(*v, 0, 0, ifindex).into(),
+    };
+    let mut buf = [0 as libc::c_char; 256];
+    // SAFETY: both pointers are valid for the lengths given.
+    let r = unsafe {
+        libc::getnameinfo(
+            sa.as_ptr().cast(),
+            sa.len(),
+            buf.as_mut_ptr(),
+            buf.len() as _,
+            std::ptr::null_mut(),
+            0,
+            libc::NI_NAMEREQD,
+        )
+    };
+    (r == 0).then(|| {
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// Ping everyone on a link (IPv6, ff02::1) and return the addresses that
+/// answer within `wait`; nothing where the system does not let users ping.
+pub fn ping_all(it: &Iface, wait: std::time::Duration) -> Vec<Ipv6Addr> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let run = || -> io::Result<Vec<Ipv6Addr>> {
+        let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::ICMPV6))?;
+        s.set_multicast_if_v6(it.index)?;
+        s.set_multicast_loop_v6(false)?;
+        let to =
+            std::net::SocketAddrV6::new(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1), 0, 0, it.index);
+        // Echo request; the system fills in the checksum.
+        s.send_to(&[128, 0, 0, 0, 0xcc, 1, 0, 1], &to.into())?;
+        let until = std::time::Instant::now() + wait;
+        let mut out = Vec::new();
+        let mut buf = [std::mem::MaybeUninit::uninit(); 256];
+        while out.len() < 8 {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            s.set_read_timeout(Some(left))?;
+            let Ok((n, from)) = s.recv_from(&mut buf) else {
+                break;
+            };
+            // SAFETY: recv_from filled in the first n bytes.
+            let reply = n > 0 && unsafe { buf[0].assume_init() } == 129;
+            if let (true, Some(a)) = (reply, from.as_socket_ipv6()) {
+                out.push(*a.ip());
+            }
+        }
+        Ok(out)
+    };
+    run().unwrap_or_default()
+}
+
+/// "0:1b:2:aa:0:f", with or without leading zeros.
+pub fn parse_mac(s: &str) -> Option<[u8; 6]> {
+    let v: Vec<u8> = s
+        .split(':')
+        .map(|h| u8::from_str_radix(h, 16).ok())
+        .collect::<Option<_>>()?;
+    v.try_into().ok()
 }

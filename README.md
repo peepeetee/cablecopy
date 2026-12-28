@@ -41,6 +41,7 @@ cablecopy send FILE FOLDER   # on the sender, finds the receiver by itself
 - Every file is checked after transfer
 - If a send is cut off, run it again to resume
 - Data is not encrypted unless you add `--encrypt`
+- With several computers plugged in, `send` asks which one
 - If something doesn't work, run `cablecopy doctor`
 
 All commands and flags: [docs/usage.md](docs/usage.md). Setup by hand: [docs/setup.md](docs/setup.md).
@@ -51,7 +52,7 @@ All commands and flags: [docs/usage.md](docs/usage.md). Setup by hand: [docs/set
 cablecopy web FOLDER
 ```
 
-This prints a short address. Open it in any browser on the other computer to download and upload files. There is no key on a direct cable; add `--with-key` to ask for one. It is plain HTTP, so only use it over the cable. See [docs/browser-mode.md](docs/browser-mode.md).
+This prints a short address. Open it in any browser on the other computer to download and upload files. There is no key on a direct cable; add `--with-key` to ask for one. With `--dhcp` the address is always `http://192.168.67.1`. With several computers plugged in, each gets its own address, listed with its name. It is plain HTTP, so only use it over the cable. See [docs/browser-mode.md](docs/browser-mode.md).
 
 ## How it works
 

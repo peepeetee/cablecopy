@@ -315,13 +315,19 @@ $('selzip').addEventListener('click', function () {
 /* ---------- folders without a .zip ---------- */
 var raw = $('raw'), rawList = [], rawRun = 0;
 var OS = /Win/i.test(navigator.userAgent) ? 'windows' : 'unix';
+// Windows PowerShell: file by file, because Windows' own tar skips names that
+// are not in the system's code page. What is there already (same size and
+// time) is left alone, so running it again continues. tests/web.rs runs it.
+var PS = "$u='{ORIGIN}';$w=New-Object Net.WebClient;$w.Proxy=$null;$w.Encoding=[Text.Encoding]::UTF8;$e=[DateTime]'1970-01-01';foreach($f in ($w.DownloadString($u+'/api/files{PATH}{KEY}')|ConvertFrom-Json).files){$p=[IO.Path]::Combine($PWD.ProviderPath,$f.n);if($f.d){[void][IO.Directory]::CreateDirectory($p);continue};$i=[IO.FileInfo]$p;if($i.Exists -and $i.Length -eq $f.s -and [Math]::Abs(($i.LastWriteTimeUtc-$e).TotalSeconds-$f.m) -lt 3){continue};$f.n;$w.DownloadFile($u+$f.u+'{KEY}',$p);$i.LastWriteTimeUtc=$e.AddSeconds($f.m)}";
 function rawOpen(path) {
   var name = path.length ? path[path.length - 1] : 'everything';
   // Encoded, so there is nothing in it that a shell would treat specially.
-  var url = location.origin + (path.length ? '/t/' + enc(path).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }) : '/all.tar') + KEYQ;
+  var p = path.length ? '/' + enc(path).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }) : '';
   $('rawt').textContent = 'Download ' + name + ' without a .zip';
-  $('rawhow').textContent = OS === 'windows' ? 'Open PowerShell or Command Prompt in the folder to save to, and run:' : 'Open a terminal in the folder to save to, and run:';
-  $('rawcmd').textContent = OS === 'windows' ? 'cmd /c "curl.exe -f ' + url + ' | tar.exe -xf -"' : "curl -f '" + url + "' | tar -xf -";
+  $('rawhow').textContent = OS === 'windows' ? 'Open PowerShell in the folder to save to, and run:' : 'Open a terminal in the folder to save to, and run:';
+  $('rawcmd').textContent = OS === 'windows' ? PS.replace('{ORIGIN}', location.origin).replace('{PATH}', p).split('{KEY}').join(KEYQ)
+    : "curl -f '" + location.origin + (p ? '/t' + p : '/all.tar') + KEYQ + "' | tar -xf -";
+  $('rawagain').textContent = OS === 'windows' ? 'If it is interrupted, run it again: it skips the files it has finished.' : 'If it is interrupted, run it again: it starts from the beginning.';
   $('rawkey').hidden = !B.key;
   var go = $('rawgo'), my = ++rawRun;
   go.disabled = true; go.lastElementChild.textContent = 'Counting files…';
@@ -329,14 +335,14 @@ function rawOpen(path) {
   rawFiles(path).then(function (l) {
     if (my !== rawRun) return;
     rawList = l; go.disabled = !l.length;
-    go.lastElementChild.textContent = 'Download ' + l.length + (l.length === 1 ? ' file' : ' files') + ' (' + hb(l.reduce(function (n, f) { return n + f[1]; }, 0)) + ')';
+    go.lastElementChild.textContent = 'Download ' + l.length + (l.length === 1 ? ' file' : ' files') + ' (' + hb(l.reduce(function (n, f) { return n + f.s; }, 0)) + ')';
   }).catch(function (e) { if (my === rawRun) go.lastElementChild.textContent = e.message; });
 }
 function rawFiles(path) {
   return fetch('/api/files' + (path.length ? '/' + enc(path) : ''), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
     if (!r.ok) throw new Error(r.status === 404 ? GONE : 'HTTP ' + r.status);
     return r.json();
-  });
+  }).then(function (j) { return j.files.filter(function (f) { return !f.d; }); });
 }
 // One click per file. Browsers drop downloads that are started too quickly.
 function oneByOne(list) {
@@ -345,8 +351,8 @@ function oneByOne(list) {
   toast('Starting ' + list.length + (list.length === 1 ? ' download' : ' downloads') + '. Keep this page open until they have all started.');
   var i = 0;
   (function next() {
-    var p = list[i++][0].split('/');
-    var a = el('a', { href: '/f/' + enc(p), download: p[p.length - 1], hidden: true });
+    var f = list[i++];
+    var a = el('a', { href: f.u, download: f.n.split('/').pop(), hidden: true });
     document.body.appendChild(a); a.click(); a.remove();
     if (i < list.length) setTimeout(next, 400);
   })();
@@ -357,8 +363,7 @@ $('rawcopy').addEventListener('click', function () { copy($('rawcmd').textConten
 $('rawgo').addEventListener('click', function () { raw.close(); oneByOne(rawList); });
 $('selraw').addEventListener('click', function () {
   Promise.all(ls.items.filter(function (i) { return sel.has(i.n); }).map(function (i) {
-    var p = ls.path.concat([i.n]);
-    return i.d ? rawFiles(p) : [[p.join('/'), i.s]];
+    return i.d ? rawFiles(ls.path.concat([i.n])) : [{ n: i.n, u: itemUrl('f', i.n), s: i.s }];
   })).then(function (ls) { oneByOne([].concat.apply([], ls)); }).catch(function (e) { toast(e.message, true); });
 });
 

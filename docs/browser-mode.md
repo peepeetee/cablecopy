@@ -49,7 +49,9 @@ width:
 - **Without a .zip**: a folder's "Without .zip" dialog gives a command such as
   `curl -f 'http://169.254.10.1/t/Photos' | tar -xf -` to run on the other
   computer. It keeps the subfolders and needs no space for an archive, but
-  starts over if it is interrupted, and replaces files of the same name. Or the
+  starts over if it is interrupted. On Windows it is a PowerShell command that
+  fetches file by file and, run again, skips the files it has finished. Both
+  replace other files of the same name. Or the
   page downloads the files one by one, without the subfolders.
 - **Preview** images (small ones as thumbnails), video, audio and text in the
   page, PDFs in a new tab (`/v/`, with `Content-Security-Policy: sandbox`;

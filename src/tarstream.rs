@@ -141,12 +141,16 @@ mod tests {
             dir("top/"),
             dir("top/empty/"),
             file("top/a b.txt"),
-            file("top/ü ファイル.txt"),
+            file("top/ü.txt"),
             file(&long),
+            file("top/ファイル.txt"),
         ];
+        // Windows' own tar skips names that are not in the system's code
+        // page; the page offers a PowerShell command there.
+        let es = &es[..if cfg!(windows) { 5 } else { 6 }];
         let mut tar = Vec::new();
-        write_tar(&es, &mut tar).unwrap();
-        assert_eq!(tar.len() as u64, tar_len(&es));
+        write_tar(es, &mut tar).unwrap();
+        assert_eq!(tar.len() as u64, tar_len(es));
         std::fs::write(d.path().join("t.tar"), &tar).unwrap();
         let st = std::process::Command::new("tar")
             .args(["-xf", "t.tar"])
@@ -155,7 +159,8 @@ mod tests {
             .unwrap();
         assert!(st.success());
         assert!(d.path().join("top/empty").is_dir());
-        for n in ["top/a b.txt", "top/ü ファイル.txt", &long] {
+        for e in es.iter().filter(|e| e.src.is_some()) {
+            let n = &e.name;
             assert_eq!(std::fs::read(d.path().join(n)).unwrap(), b"hello", "{n}");
         }
     }

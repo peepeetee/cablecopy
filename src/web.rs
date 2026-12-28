@@ -1475,8 +1475,9 @@ impl WebServer {
         Some(r.map(|()| (out, name)))
     }
 
-    /// `GET /api/files/ROOT/SUB...`: every file in a folder, however deep,
-    /// as paths for `/f/`, with its size.
+    /// `GET /api/files/ROOT/SUB...`: everything in a folder, however deep,
+    /// a folder before what is in it: its name from this folder on, and
+    /// for files the address, size and time.
     fn api_files(&self, w: &mut TcpStream, ctx: &Ctx, segs: &[String]) -> io::Result<bool> {
         let up = match segs.split_last() {
             Some((_, up)) => up.iter().map(|s| format!("{s}/")).collect::<String>(),
@@ -1489,15 +1490,26 @@ impl WebServer {
         };
         let v: Vec<serde_json::Value> = list
             .iter()
-            .filter(|e| e.src.is_some())
-            .map(|e| serde_json::json!([format!("{up}{}", e.name), e.size]))
+            .map(|e| {
+                if e.src.is_none() {
+                    return serde_json::json!({ "n": e.name.trim_end_matches('/'), "d": true });
+                }
+                let path: Vec<String> = format!("{up}{}", e.name)
+                    .split('/')
+                    .map(pct_encode)
+                    .collect();
+                serde_json::json!({
+                    "n": e.name, "u": format!("/f/{}", path.join("/")),
+                    "s": e.size, "m": e.mtime,
+                })
+            })
             .collect();
         self.respond(
             w,
             ctx,
             200,
-            "application/json",
-            serde_json::Value::from(v).to_string().as_bytes(),
+            "application/json; charset=utf-8",
+            serde_json::json!({ "files": v }).to_string().as_bytes(),
             &[("Cache-Control", "no-store".into())],
         )
     }

@@ -944,40 +944,73 @@ fn upload_into_the_folder_shown() {
     assert!(json(&r)["up"].is_null());
 }
 
-/// The command the page offers for a folder without a .zip (share.js,
+/// The commands the page offers for a folder without a .zip (share.js,
 /// `rawOpen`), run the way a person would.
 #[test]
-fn paste_command_unpacks_a_folder() {
+fn paste_command_fetches_a_folder() {
     let f = start();
+    let src = f.dir.path().join("share/sub");
+    fs::write(src.join("deeper/ファイル '1' [2] & 50%.txt"), b"name").unwrap();
+    fs::create_dir(src.join("nothing")).unwrap();
     let out = tempfile::TempDir::new().unwrap();
-    let url = format!("http://{}/t/share/sub?k={}", f.addr, f.key);
-    let mut c = if cfg!(windows) {
-        let mut c = std::process::Command::new("powershell");
-        c.args(["-NoProfile", "-Command"])
-            .arg(format!("cmd /c \"curl.exe -f {url} | tar.exe -xf -\""));
-        c
-    } else {
-        let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg(format!("curl -f '{url}' | tar -xf -"));
-        c
+    let run = || {
+        let mut c = if cfg!(windows) {
+            let js = include_str!("../src/web/share.js");
+            let cmd = js.lines().find_map(|l| l.strip_prefix("var PS = \""));
+            let cmd = cmd.unwrap().strip_suffix("\";").unwrap();
+            let cmd = cmd
+                .replace("{ORIGIN}", &format!("http://{}", f.addr))
+                .replace("{PATH}", "/share/sub")
+                .replace("{KEY}", &format!("?k={}", f.key));
+            let mut c = std::process::Command::new("powershell");
+            c.args(["-NoProfile", "-Command", &cmd]);
+            c
+        } else {
+            let url = format!("http://{}/t/share/sub?k={}", f.addr, f.key);
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg(format!("curl -f '{url}' | tar -xf -"));
+            c
+        };
+        let o = c
+            .current_dir(out.path())
+            .env("NO_PROXY", "*")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.success(), "{err}");
+        assert!(!cfg!(windows) || err.is_empty(), "{err}");
+        String::from_utf8_lossy(&o.stdout).lines().count()
     };
-    let st = c
-        .current_dir(out.path())
-        .env("NO_PROXY", "*")
-        .status()
-        .unwrap();
-    assert!(st.success());
-    assert_eq!(
-        fs::read(out.path().join("sub/ü x.txt")).unwrap(),
-        fs::read(f.dir.path().join("share/sub/ü x.txt")).unwrap()
-    );
+    let check = || {
+        for n in [
+            "ü x.txt",
+            "zero",
+            "deeper/r.bin",
+            "deeper/ファイル '1' [2] & 50%.txt",
+        ] {
+            let got = fs::read(out.path().join("sub").join(n));
+            assert!(got.unwrap() == fs::read(src.join(n)).unwrap(), "{n}");
+        }
+        assert!(out.path().join("sub/nothing").is_dir());
+    };
+    let n = run();
+    check();
+    // Run again after one file was cut short.
+    fs::write(out.path().join("sub/deeper/r.bin"), b"part").unwrap();
+    let again = run();
+    check();
+    if cfg!(windows) {
+        assert_eq!((n, again), (4, 1), "files fetched");
+    }
     let mut c = Conn::new(&f.addr);
     let cookie = login(&mut c, &f.key);
     let ck = [("Cookie", cookie.as_str())];
     let l = json(&c.req("GET", "/api/files/share/sub", &ck, b""));
-    let l = l.as_array().unwrap();
-    assert_eq!(l.len(), 3, "{l:?}");
-    assert!(l.iter().any(|x| x[0] == "share/sub/ü x.txt"), "{l:?}");
+    let l = l["files"].as_array().unwrap();
+    assert!(
+        l.iter().any(|x| x["u"] == "/f/share/sub/%C3%BC%20x.txt"),
+        "{l:?}"
+    );
     assert_eq!(c.req("GET", "/t/share/nope", &ck, b"").code, 404);
     assert_eq!(c.req("GET", "/t/share/sub", &[], b"").code, 401);
 }

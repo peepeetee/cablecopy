@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Share page: folders can be downloaded without a .zip: with a command to paste on the other computer, which keeps the subfolders and unpacks as it arrives (`curl` and `tar`, part of Windows 10 and later, macOS and most Linux systems), or file by file.
+- Share page: folders can be downloaded without a .zip: with a command to paste on the other computer, which keeps the subfolders (PowerShell on Windows, `curl` and `tar` elsewhere), or file by file.
 - Share page: a shared folder is listed itself, also when it is the only one. Before, the page opened straight into its contents.
 - The app no longer copies dropped files to a staging folder. They are read from where they are while they are sent. Keep the app window open until a send of dropped files is done; files picked with the buttons do not need it.
 - The app opens on "Share via browser". It shares the files and folders you choose or drop there, not only the receive folder, and the list can be changed while sharing.

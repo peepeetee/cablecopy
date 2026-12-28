@@ -41,8 +41,9 @@
             <option value="size-d">Largest first</option><option value="size">Smallest first</option>
           </select>
         </label>
+        <button id="rawall" class="btn" type="button" aria-haspopup="dialog">Without .zip…</button>
         <a id="all" class="btn primary" href="/all.zip">
-          <svg aria-hidden="true"><use href="#i-download"/></svg><span>Download all</span>
+          <svg aria-hidden="true"><use href="#i-download"/></svg><span>Download all (.zip)</span>
         </a>
       </div>
     </div>
@@ -67,6 +68,7 @@
   <div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
     <span id="selinfo"></span>
     <button id="selzip" class="btn primary" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Download .zip</span></button>
+    <button id="selraw" class="btn" type="button">Files one by one</button>
     <button id="selclear" class="btn" type="button">Clear</button>
   </div>
 
@@ -139,6 +141,18 @@
   <div class="cmd"><code id="qrurl"></code><button id="qrcopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
   <p class="small muted"><span id="qrkey">The address includes the access key. </span>It works on a device connected to
     this link (the USB4 cable or the same local network as this address); phones usually are not.</p>
+</dialog>
+
+<dialog id="raw" class="raw" aria-labelledby="rawt">
+  <div class="pv-head">
+    <b id="rawt"></b>
+    <button id="rawx" class="btn icon" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <p><b>With its subfolders.</b> <span id="rawhow"></span></p>
+  <div class="cmd"><code id="rawcmd" tabindex="0"></code><button id="rawcopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+  <p class="small muted">It saves into the folder the terminal is in and replaces files of the same name there. If it is interrupted, run it again: it starts from the beginning.<span id="rawkey" hidden> The command includes the access key.</span></p>
+  <p><b>Files one by one.</b> All files land in your downloads folder, without the subfolders. The browser may ask to allow several downloads.</p>
+  <p><button id="rawgo" class="btn" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span></span></button></p>
 </dialog>
 
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>

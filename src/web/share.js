@@ -214,6 +214,7 @@ function row(it) {
   if (!it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: 'Copy download link', 'aria-label': 'Copy download link for ' + it.n, onclick: function () {
     copy(location.origin + itemUrl('f', it.n) + KEYQ, 'Link copied' + KEYNOTE);
   } }, [icon('link')]));
+  if (it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: 'Download without a .zip', 'aria-label': 'Download ' + it.n + ' without a .zip', onclick: function () { rawOpen(ls.path.concat([it.n])); } }, [icon('folder')]));
   acts.appendChild(it.d
     ? el('a', { cls: 'btn icon', href: zipUrl(it.n), title: 'Download as .zip', 'aria-label': 'Download ' + it.n + ' as .zip', onclick: function () { zipToast(it.n, it); } }, [icon('download')])
     : el('a', { cls: 'btn icon', href: itemUrl('f', it.n), download: it.n, title: 'Download', 'aria-label': 'Download ' + it.n }, [icon('download')]));
@@ -309,6 +310,56 @@ $('selzip').addEventListener('click', function () {
   sel.forEach(function (n) { var i = el('input', { type: 'hidden', name: 'n' }); i.value = n; f.appendChild(i); });
   document.body.appendChild(f); f.submit(); f.remove();
   toast('Zipping ' + sel.size + (sel.size === 1 ? ' item' : ' items') + ' — the browser shows the download');
+});
+
+/* ---------- folders without a .zip ---------- */
+var raw = $('raw'), rawList = [], rawRun = 0;
+var OS = /Win/i.test(navigator.userAgent) ? 'windows' : 'unix';
+function rawOpen(path) {
+  var name = path.length ? path[path.length - 1] : 'everything';
+  // Encoded, so there is nothing in it that a shell would treat specially.
+  var url = location.origin + (path.length ? '/t/' + enc(path).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }) : '/all.tar') + KEYQ;
+  $('rawt').textContent = 'Download ' + name + ' without a .zip';
+  $('rawhow').textContent = OS === 'windows' ? 'Open PowerShell or Command Prompt in the folder to save to, and run:' : 'Open a terminal in the folder to save to, and run:';
+  $('rawcmd').textContent = OS === 'windows' ? 'cmd /c "curl.exe -f ' + url + ' | tar.exe -xf -"' : "curl -f '" + url + "' | tar -xf -";
+  $('rawkey').hidden = !B.key;
+  var go = $('rawgo'), my = ++rawRun;
+  go.disabled = true; go.lastElementChild.textContent = 'Counting files…';
+  raw.showModal();
+  rawFiles(path).then(function (l) {
+    if (my !== rawRun) return;
+    rawList = l; go.disabled = !l.length;
+    go.lastElementChild.textContent = 'Download ' + l.length + (l.length === 1 ? ' file' : ' files') + ' (' + hb(l.reduce(function (n, f) { return n + f[1]; }, 0)) + ')';
+  }).catch(function (e) { if (my === rawRun) go.lastElementChild.textContent = e.message; });
+}
+function rawFiles(path) {
+  return fetch('/api/files' + (path.length ? '/' + enc(path) : ''), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+    if (!r.ok) throw new Error(r.status === 404 ? GONE : 'HTTP ' + r.status);
+    return r.json();
+  });
+}
+// One click per file. Browsers drop downloads that are started too quickly.
+function oneByOne(list) {
+  if (!list.length) return;
+  if (list.length > 100 && !confirm('Start ' + list.length + ' separate downloads? The command or the .zip is easier for this many files.')) return;
+  toast('Starting ' + list.length + (list.length === 1 ? ' download' : ' downloads') + '. Keep this page open until they have all started.');
+  var i = 0;
+  (function next() {
+    var p = list[i++][0].split('/');
+    var a = el('a', { href: '/f/' + enc(p), download: p[p.length - 1], hidden: true });
+    document.body.appendChild(a); a.click(); a.remove();
+    if (i < list.length) setTimeout(next, 400);
+  })();
+}
+$('rawall').addEventListener('click', function () { rawOpen(ls.path); });
+$('rawx').addEventListener('click', function () { raw.close(); });
+$('rawcopy').addEventListener('click', function () { copy($('rawcmd').textContent, 'Command copied'); });
+$('rawgo').addEventListener('click', function () { raw.close(); oneByOne(rawList); });
+$('selraw').addEventListener('click', function () {
+  Promise.all(ls.items.filter(function (i) { return sel.has(i.n); }).map(function (i) {
+    var p = ls.path.concat([i.n]);
+    return i.d ? rawFiles(p) : [[p.join('/'), i.s]];
+  })).then(function (ls) { oneByOne([].concat.apply([], ls)); }).catch(function (e) { toast(e.message, true); });
 });
 
 /* ---------- sorting, filtering, keyboard ---------- */

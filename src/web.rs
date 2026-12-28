@@ -13,6 +13,7 @@
 use crate::dropped::DropTree;
 use crate::sanitize::{safe_join, sanitize_rel};
 use crate::server::{claim_dir, is_partial_dir, same_contents, unique_path, Logger, OnExist};
+use crate::tarstream::{tar_len, write_tar};
 use crate::util::{free_space, gbps, hostname, human_bytes, random_bytes, show_path, tune_stream};
 use crate::zipstream::{civil, unix_secs, write_zip, zip_len, FileSource, ZipEntry};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -81,6 +82,14 @@ pub struct Finished {
     pub secs: f64,
     /// Why it stopped early.
     pub error: Option<String>,
+}
+
+/// How a folder is sent as one stream.
+#[derive(Clone, Copy)]
+enum Archive {
+    Zip,
+    /// For `curl ... | tar -xf -`.
+    Tar,
 }
 
 /// Something offered for download.
@@ -1146,13 +1155,16 @@ impl WebServer {
                     let rest = &segs[2..];
                     self.api_ls(w, &ctx, (!rest.is_empty()).then_some(rest))
                 }
+                Some("files") => self.api_files(w, &ctx, &segs[2..]),
                 Some("upload") => self.upload_status(req, w, &ctx),
                 _ => self.text(w, &ctx, 404, "not found"),
             },
             ("GET" | "HEAD", "qr.svg") => self.qr(req, w, &ctx),
             ("POST", "zip") => self.zip_selection(req, r, w, &mut ctx),
-            ("GET" | "HEAD", "z") => self.send_zip(w, &ctx, Some(&segs[1..])),
-            ("GET" | "HEAD", "all.zip") => self.send_zip(w, &ctx, None),
+            ("GET" | "HEAD", "z") => self.send_archive(w, &ctx, Some(&segs[1..]), Archive::Zip),
+            ("GET" | "HEAD", "all.zip") => self.send_archive(w, &ctx, None, Archive::Zip),
+            ("GET" | "HEAD", "t") => self.send_archive(w, &ctx, Some(&segs[1..]), Archive::Tar),
+            ("GET" | "HEAD", "all.tar") => self.send_archive(w, &ctx, None, Archive::Tar),
             ("GET" | "HEAD", "get") => {
                 let want = segs.get(1).map(String::as_str).unwrap_or("");
                 match self.apps.iter().find(|(n, _)| n == want) {
@@ -1444,46 +1456,94 @@ impl WebServer {
         }
     }
 
-    fn send_zip(&self, w: &mut TcpStream, ctx: &Ctx, segs: Option<&[String]>) -> io::Result<bool> {
-        let mut entries = Vec::new();
-        let zip_name;
-        let built = match segs {
-            Some(s) => match self.resolve(s) {
-                Ok((n, name)) => {
-                    zip_name = format!("{name}.zip");
-                    node_zip_entries(&n, &name, &mut entries)
-                }
-                Err(()) => return self.text(w, ctx, 404, "not found"),
-            },
-            None => {
-                zip_name = format!("{}-cablecopy.zip", self.host);
+    /// Archive entries of a shared file or folder, or of all shares, and
+    /// a name for it.
+    fn entries(&self, segs: Option<&[String]>) -> Option<io::Result<(Vec<ZipEntry>, String)>> {
+        let mut out = Vec::new();
+        let (r, name) = match segs {
+            Some(s) => {
+                let (n, name) = self.resolve(s).ok()?;
+                (node_zip_entries(&n, &name, &mut out), name)
+            }
+            None => (
                 self.live()
                     .roots()
-                    .try_for_each(|r| node_zip_entries(&r.node, &r.name, &mut entries))
-            }
+                    .try_for_each(|r| node_zip_entries(&r.node, &r.name, &mut out)),
+                format!("{}-cablecopy", self.host),
+            ),
         };
-        if let Err(e) = built {
-            return self.text(w, ctx, 500, &format!("cannot read folder: {e}"));
-        }
-        self.stream_zip(w, ctx, &entries, &zip_name)
+        Some(r.map(|()| (out, name)))
     }
 
-    fn stream_zip(
+    /// `GET /api/files/ROOT/SUB...`: every file in a folder, however deep,
+    /// as paths for `/f/`, with its size.
+    fn api_files(&self, w: &mut TcpStream, ctx: &Ctx, segs: &[String]) -> io::Result<bool> {
+        let up = match segs.split_last() {
+            Some((_, up)) => up.iter().map(|s| format!("{s}/")).collect::<String>(),
+            None => String::new(),
+        };
+        let list = match self.entries((!segs.is_empty()).then_some(segs)) {
+            None => return self.text(w, ctx, 404, "not found"),
+            Some(Err(e)) => return self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
+            Some(Ok((es, _))) => es,
+        };
+        let v: Vec<serde_json::Value> = list
+            .iter()
+            .filter(|e| e.src.is_some())
+            .map(|e| serde_json::json!([format!("{up}{}", e.name), e.size]))
+            .collect();
+        self.respond(
+            w,
+            ctx,
+            200,
+            "application/json",
+            serde_json::Value::from(v).to_string().as_bytes(),
+            &[("Cache-Control", "no-store".into())],
+        )
+    }
+
+    fn send_archive(
+        &self,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        segs: Option<&[String]>,
+        kind: Archive,
+    ) -> io::Result<bool> {
+        match self.entries(segs) {
+            None => self.text(w, ctx, 404, "not found"),
+            Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
+            Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, kind),
+        }
+    }
+
+    fn stream_archive(
         &self,
         w: &mut TcpStream,
         ctx: &Ctx,
         entries: &[ZipEntry],
-        zip_name: &str,
+        name: &str,
+        kind: Archive,
     ) -> io::Result<bool> {
-        let len = zip_len(entries);
-        let extra = [("Content-Disposition", content_disposition(zip_name))];
-        self.write_head(w, ctx, 200, "application/zip", len, &extra)?;
+        let (len, ctype, ext) = match kind {
+            Archive::Zip => (zip_len(entries), "application/zip", ".zip"),
+            Archive::Tar => (tar_len(entries), "application/x-tar", ".tar"),
+        };
+        let extra = [(
+            "Content-Disposition",
+            content_disposition(&format!("{name}{ext}")),
+        )];
+        self.write_head(w, ctx, 200, ctype, len, &extra)?;
         if ctx.head_only {
             w.flush()?;
             return Ok(ctx.keep);
         }
         let files = entries.iter().filter(|e| e.src.is_some()).count();
-        let t = self.track(format!("{zip_name} ({files} files)"), ctx.peer, false, len);
+        // A .tar is unpacked on the way: no file of that name exists.
+        let shown = match kind {
+            Archive::Zip => format!("{name}.zip"),
+            Archive::Tar => name.to_string(),
+        };
+        let t = self.track(format!("{shown} ({files} files)"), ctx.peer, false, len);
         let r = {
             let mut out = BufWriter::with_capacity(
                 IO_BUF,
@@ -1492,10 +1552,13 @@ impl WebServer {
                     n: &t.x.done,
                 },
             );
-            write_zip(entries, &mut out)
+            match kind {
+                Archive::Zip => write_zip(entries, &mut out),
+                Archive::Tar => write_tar(entries, &mut out),
+            }
         };
         self.finish(&t.x, &r);
-        // A failed zip cannot be continued on this connection.
+        // A failed archive cannot be continued on this connection.
         r.map(|_| ctx.keep)
     }
 
@@ -2221,12 +2284,12 @@ impl WebServer {
             }
         }
         let zip_name = if names.len() == 1 {
-            format!("{}.zip", names[0])
+            names[0].clone()
         } else {
             let from = base.last().cloned().unwrap_or_else(|| self.host.clone());
-            format!("{from} ({} items).zip", names.len())
+            format!("{from} ({} items)", names.len())
         };
-        self.stream_zip(w, ctx, &entries, &zip_name)
+        self.stream_archive(w, ctx, &entries, &zip_name, Archive::Zip)
     }
 }
 

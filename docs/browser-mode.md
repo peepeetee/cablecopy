@@ -46,6 +46,11 @@ width:
   /zip`, sent through a hidden frame, so the page stays and an error shows as
   a message); a folder or "Download all" is also one .zip. Zips have an exact
   `Content-Length`, so the browser shows their progress.
+- **Without a .zip**: a folder's "Without .zip" dialog gives a command such as
+  `curl -f 'http://169.254.10.1/t/Photos' | tar -xf -` to run on the other
+  computer. It keeps the subfolders and needs no space for an archive, but
+  starts over if it is interrupted, and replaces files of the same name. Or the
+  page downloads the files one by one, without the subfolders.
 - **Preview** images (small ones as thumbnails), video, audio and text in the
   page, PDFs in a new tab (`/v/`, with `Content-Security-Policy: sandbox`;
   HTML and SVG are shown as plain text, never run). "Copy link" copies a
@@ -133,6 +138,7 @@ width:
 ## What needs cablecopy on both computers
 
 A browser cannot encrypt or pair here (the page is plain HTTP), find the other
-computer by itself, check a download against the original, or save a folder
-other than as one .zip. Unpacking that .zip needs as much space again, so for
-folders of hundreds of gigabytes use `cablecopy send` or the app's Send tab.
+computer by itself, check a download against the original, resume a folder,
+or save one with its subfolders other than as a .zip or with the command above.
+Unpacking a .zip needs as much space again. For folders of hundreds of
+gigabytes, `cablecopy send` or the app's Send tab does all of this.

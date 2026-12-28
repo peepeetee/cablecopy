@@ -23,6 +23,7 @@ pub mod plan;
 pub mod proto;
 pub mod sanitize;
 pub mod server;
+pub mod tarstream;
 pub mod util;
 pub mod web;
 pub mod zipstream;

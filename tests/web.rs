@@ -943,3 +943,41 @@ fn upload_into_the_folder_shown() {
     let r = c.req("GET", "/api/ls", &[("Cookie", cookie.as_str())], b"");
     assert!(json(&r)["up"].is_null());
 }
+
+/// The command the page offers for a folder without a .zip (share.js,
+/// `rawOpen`), run the way a person would.
+#[test]
+fn paste_command_unpacks_a_folder() {
+    let f = start();
+    let out = tempfile::TempDir::new().unwrap();
+    let url = format!("http://{}/t/share/sub?k={}", f.addr, f.key);
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command"])
+            .arg(format!("cmd /c \"curl.exe -f {url} | tar.exe -xf -\""));
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(format!("curl -f '{url}' | tar -xf -"));
+        c
+    };
+    let st = c
+        .current_dir(out.path())
+        .env("NO_PROXY", "*")
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert_eq!(
+        fs::read(out.path().join("sub/ü x.txt")).unwrap(),
+        fs::read(f.dir.path().join("share/sub/ü x.txt")).unwrap()
+    );
+    let mut c = Conn::new(&f.addr);
+    let cookie = login(&mut c, &f.key);
+    let ck = [("Cookie", cookie.as_str())];
+    let l = json(&c.req("GET", "/api/files/share/sub", &ck, b""));
+    let l = l.as_array().unwrap();
+    assert_eq!(l.len(), 3, "{l:?}");
+    assert!(l.iter().any(|x| x[0] == "share/sub/ü x.txt"), "{l:?}");
+    assert_eq!(c.req("GET", "/t/share/nope", &ck, b"").code, 404);
+    assert_eq!(c.req("GET", "/t/share/sub", &[], b"").code, 401);
+}

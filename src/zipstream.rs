@@ -24,7 +24,7 @@ pub enum FileSource {
 }
 
 impl FileSource {
-    fn open(&self) -> io::Result<Box<dyn Read>> {
+    pub fn open(&self) -> io::Result<Box<dyn Read>> {
         Ok(match self {
             FileSource::Disk(p) => Box::new(File::open(p)?),
             FileSource::Dropped(t, i) => Box::new(t.reader(*i, 0, t.nodes[*i].entry.size)),

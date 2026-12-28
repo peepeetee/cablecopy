@@ -52,6 +52,7 @@ Source layout: `src/proto.rs` (framing), `src/plan.rs` (chunk planning),
 `src/sanitize.rs` (path safety), `src/server.rs` / `src/client.rs` (receiver /
 sender), `src/connect.rs` (interface-pinned connects, happy eyeballs),
 `src/netif/` (interface detection per OS), `src/discovery.rs`,
+`src/tarstream.rs` / `src/zipstream.rs` (folders as one stream),
 `src/dropped.rs` (files dropped on the app page, read through the page),
 `src/main.rs` + `src/doctor.rs` (CLI), `tests/loopback.rs` (integration tests).
 

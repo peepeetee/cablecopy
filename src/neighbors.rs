@@ -203,6 +203,7 @@ impl Neighbors {
             }
             !same
         });
+        n.ips.sort(); // IPv4 first
         l.push(n);
         l.sort_by_key(|n| (n.ifindex, n.ip()));
     }
@@ -580,7 +581,7 @@ mod tests {
         n.note(7, ip("fe80::1"), None, Some("PC".into()), false);
         n.note(7, ip("169.254.1.1"), None, Some("PC".into()), false);
         assert_eq!(n.on(7).len(), 1);
-        assert_eq!(n.on(7)[0].ips.len(), 2);
+        assert_eq!(n.on(7)[0].ips, [ip("169.254.1.1"), ip("fe80::1")]);
         // Two with one name, but different hardware, or on another cable.
         n.note(7, ip("fe80::1"), Some([2, 0, 0, 0, 0, 1]), None, false);
         let other = Some([2, 0, 0, 0, 0, 2]);

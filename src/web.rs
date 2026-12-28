@@ -66,6 +66,8 @@ pub struct WebConfig {
 pub struct Xfer {
     /// Chosen by the script that downloads, to ask how far it is.
     id: String,
+    /// For a .tar: the file being sent, its size, and where it starts in it.
+    file: Mutex<Option<(String, u64, u64)>>,
     pub name: String,
     pub peer: String,
     pub upload: bool,
@@ -1416,6 +1418,7 @@ impl WebServer {
     fn track(&self, id: &str, name: String, peer: &str, upload: bool, total: u64) -> Tracked<'_> {
         let x = Arc::new(Xfer {
             id: id.to_string(),
+            file: Mutex::new(None),
             name,
             peer: peer.to_string(),
             upload,
@@ -1650,8 +1653,9 @@ impl WebServer {
         )
     }
 
-    /// `GET /api/progress?id=ID`: a line for the terminal about that download
-    /// (`id=` on `/t/`), empty when it is not running.
+    /// `GET /api/progress?id=ID&w=COLUMNS`: two lines for the terminal, about
+    /// that download (`id=` on `/t/`) and about the file it is at. Empty when
+    /// it is not running.
     fn progress(&self, req: &Req, w: &mut TcpStream, ctx: &Ctx) -> io::Result<bool> {
         let id = req.query.iter().find(|(k, _)| k == "id");
         let id = id.map_or("", |(_, v)| v.as_str());
@@ -1659,7 +1663,15 @@ impl WebServer {
         let x = x.rfind(|x| !id.is_empty() && x.id == id);
         let line = x.map_or(String::new(), |x| {
             let done = x.done.load(Ordering::Relaxed);
-            progress_line(done, x.total, x.start.elapsed().as_secs_f64())
+            let w = req.q("w").and_then(|w| w.parse().ok());
+            // A line that wraps could not be drawn over.
+            let w = w.filter(|w| *w > 0).unwrap_or(80usize).max(20) - 1;
+            let all = progress_line(done, x.total, x.start.elapsed().as_secs_f64());
+            let file = x.file.lock().unwrap().clone();
+            let file = file.map_or(String::new(), |(name, size, at)| {
+                file_line(done.saturating_sub(at).min(size), size, &name)
+            });
+            format!("{}\n{}", fit(&all, w), fit(&file, w))
         });
         let no_store = [("Cache-Control", "no-store".into())];
         self.respond(
@@ -1730,7 +1742,9 @@ impl WebServer {
             );
             match kind {
                 Archive::Zip => write_zip(entries, &mut out),
-                Archive::Tar => write_tar(entries, &mut out),
+                Archive::Tar => write_tar(entries, &mut out, |e, at| {
+                    *t.x.file.lock().unwrap() = Some((e.name.clone(), e.size, at));
+                }),
             }
         };
         self.finish(&t.x, &r);
@@ -2610,11 +2624,9 @@ fn app_run(name: &str) -> String {
     }
 }
 
-/// Replace `{{NAME}}` in a template in one pass (values are never
-/// scanned again, so a file named `{{BOOT}}` stays a file name).
-/// `[#####-----]  45%  17.5 of 39.0 GiB  9.80 Gb/s  2 min left`; the script for
-/// Windows draws the same.
-fn progress_line(done: u64, total: u64, secs: f64) -> String {
+/// `[#####-----]  45%  17.5 of 39.0 GiB`; the script for Windows draws the
+/// same lines.
+fn bar(done: u64, total: u64) -> String {
     let share = if total == 0 {
         1.0
     } else {
@@ -2626,15 +2638,19 @@ fn progress_line(done: u64, total: u64, secs: f64) -> String {
         ("MiB", 1 << 20)
     };
     let full = (24.0 * share) as usize;
-    let mut s = format!(
-        "[{}{}] {:3}%  {:.1} of {:.1} {unit}  {:.2} Gb/s",
+    format!(
+        "[{}{}] {:3}%  {:.1} of {:.1} {unit}",
         "#".repeat(full),
         "-".repeat(24 - full),
         (100.0 * share) as u32,
         done as f64 / div as f64,
         total as f64 / div as f64,
-        gbps(done, secs)
-    );
+    )
+}
+
+/// The whole download: its bar, `9.80 Gb/s  2 min left`.
+fn progress_line(done: u64, total: u64, secs: f64) -> String {
+    let mut s = format!("{}  {:.2} Gb/s", bar(done, total), gbps(done, secs));
     if done > 0 {
         let left = (total.saturating_sub(done)) as f64 * secs / done as f64;
         let (h, m) = ((left / 3600.0) as u64, (left % 3600.0 / 60.0) as u64);
@@ -2647,6 +2663,28 @@ fn progress_line(done: u64, total: u64, secs: f64) -> String {
     s
 }
 
+/// One file: its bar and its name.
+fn file_line(done: u64, size: u64, path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // A name must not be able to control the terminal.
+    let name = name.replace(|c: char| c.is_control(), "?");
+    format!("{}  {name}", bar(done, size))
+}
+
+/// Cut to `cols` columns; Chinese and the like take two each.
+fn fit(s: &str, cols: usize) -> String {
+    let mut used = 0;
+    let wide = |c: char| if c as u32 >= 0x1100 { 2 } else { 1 };
+    s.chars()
+        .take_while(|c| {
+            used += wide(*c);
+            used <= cols
+        })
+        .collect()
+}
+
+/// Replace `{{NAME}}` in a template in one pass (values are never
+/// scanned again, so a file named `{{BOOT}}` stays a file name).
 fn fill(tpl: &str, vals: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(tpl.len() + vals.iter().map(|v| v.1.len()).sum::<usize>());
     let mut rest = tpl;
@@ -2881,6 +2919,11 @@ mod tests {
         assert!(l.ends_with("  3 h 19 min left"), "{l}");
         assert!(progress_line(0, 0, 0.0).contains("100%"));
         assert!(progress_line(0, 5, 1.0).contains("]   0%  0.0 of 0.0 MiB"));
+        assert_eq!(
+            file_line(1 << 20, 4 << 20, "a/b\x1b[2J.txt"),
+            "[######------------------]  25%  1.0 of 4.0 MiB  b?[2J.txt"
+        );
+        assert_eq!(fit("ab檔案", 5), "ab檔");
     }
 
     #[test]

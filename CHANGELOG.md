@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Share page: one large choice between loose files and one .zip, at the top of the page. The same choice opens for a folder and for selected items, so a selection can now be fetched with a command too. The page remembers it.
-- Share page: the command is one short line, and shows a progress bar for the whole download with speed and time left.
+- Share page: the command is one short line, and shows two progress bars: the whole download, with speed and time left, and the current file.
 - Share page: the other computer chooses where to save. The command for loose files opens the system's folder window (Windows, macOS, and Linux with zenity or kdialog). Untick "Ask where to save" for the folder the terminal is in, as before. For a .zip, the page says how to choose the folder in the browser.
 - A computer whose address just changed (as when `--dhcp` starts) is no longer named twice.
 - `--dhcp`: when it uses another range than `192.168.67.x`, it says that the range is in use, not that one address.

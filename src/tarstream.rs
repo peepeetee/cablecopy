@@ -77,12 +77,22 @@ pub fn tar_len(entries: &[ZipEntry]) -> u64 {
 }
 
 /// Stream the archive into `out`. A file that changed size since it was
-/// listed fails the download rather than corrupting it.
-pub fn write_tar(entries: &[ZipEntry], out: &mut impl Write) -> io::Result<()> {
+/// listed fails the download rather than corrupting it. `on_file` is told
+/// each file as it starts, and where its contents begin in the archive.
+pub fn write_tar(
+    entries: &[ZipEntry],
+    out: &mut impl Write,
+    mut on_file: impl FnMut(&ZipEntry, u64),
+) -> io::Result<()> {
     let mut buf = vec![0u8; 1 << 20];
+    let mut at = 0;
     for e in entries {
-        out.write_all(&head(e))?;
+        let h = head(e);
+        out.write_all(&h)?;
+        at += h.len() as u64;
         let Some(src) = &e.src else { continue };
+        on_file(e, at);
+        at += e.size + pad(e.size);
         let mut f = src.open()?;
         let mut left = e.size;
         while left > 0 {
@@ -149,7 +159,14 @@ mod tests {
         // page; the page offers a PowerShell command there.
         let es = &es[..if cfg!(windows) { 5 } else { 6 }];
         let mut tar = Vec::new();
-        write_tar(es, &mut tar).unwrap();
+        let mut starts = vec![];
+        write_tar(es, &mut tar, |e, at| starts.push((e.size, at))).unwrap();
+        for (size, at) in starts {
+            assert_eq!(
+                tar[at as usize..][..size as usize],
+                b"hello"[..size as usize]
+            );
+        }
         assert_eq!(tar.len() as u64, tar_len(es));
         std::fs::write(d.path().join("t.tar"), &tar).unwrap();
         let st = std::process::Command::new("tar")

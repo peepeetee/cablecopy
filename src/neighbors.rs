@@ -61,6 +61,8 @@ const MOST: usize = 8;
 #[derive(Default)]
 pub struct Neighbors {
     list: Mutex<Vec<Neighbor>>,
+    /// The cables at the last look.
+    cables: Mutex<Vec<Iface>>,
 }
 
 impl Neighbors {
@@ -73,6 +75,7 @@ impl Neighbors {
             let mut heard = Overheard::default();
             while let Some(me) = weak.upgrade() {
                 let cables = netif::cables();
+                *me.cables.lock().unwrap() = cables.clone();
                 heard.follow(&cables);
                 me.round(&cables);
                 heard.take(|ifindex, b, ip| {
@@ -84,7 +87,7 @@ impl Neighbors {
                 });
                 drop(me);
                 rounds += 1;
-                std::thread::sleep(Duration::from_secs(if rounds < 5 { 2 } else { 10 }));
+                std::thread::sleep(Duration::from_secs(if rounds < 5 { 2 } else { 5 }));
             }
         });
         me
@@ -98,6 +101,11 @@ impl Neighbors {
             me.round(&cables);
         }
         me
+    }
+
+    /// The cables that are watched, as of a few seconds ago at most.
+    pub fn cables(&self) -> Vec<Iface> {
+        self.cables.lock().unwrap().clone()
     }
 
     /// The computers on the cable `ifindex`.

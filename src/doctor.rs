@@ -4,6 +4,7 @@
 use anyhow::Result;
 use cablecopy::connect::{self, Target};
 use cablecopy::discovery;
+use cablecopy::neighbors::{self, Neighbors};
 use cablecopy::netif::{self, Iface, Kind};
 use cablecopy::proto::{self, HelloAck};
 use std::net::{IpAddr, TcpStream};
@@ -120,17 +121,54 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
         offloads(&mut c, &tb);
     }
 
+    println!("Computers on the cables");
+    let names = Neighbors::once();
+    let cables = netif::cables();
+    for (it, d) in cables.iter().zip(neighbors::describe(&cables, &names)) {
+        let on = names.on(it.index);
+        if on.is_empty() {
+            c.info(format!(
+                "{}: nobody seen yet (is the computer there awake, and has it an address?)",
+                d.port
+            ));
+        }
+        for n in on {
+            let at: Vec<String> = n.ips.iter().map(|i| i.to_string()).collect();
+            let name = n.name.as_deref().unwrap_or("a computer that gives no name");
+            c.ok(format!("{}: {name} ({})", d.port, at.join(", ")));
+        }
+    }
+    if cables.is_empty() {
+        c.info("no direct cable to another computer is up".into());
+    }
+
     println!("Routes");
     routes(&mut c, &tb);
+    let shared: Vec<&Iface> = cables
+        .iter()
+        .filter(|i| i.addrs.iter().any(|a| netif::is_link_local4(&a.ip)) && i.cable_ip.is_none())
+        .collect();
+    if shared.len() > 1 {
+        let ports: Vec<&str> = shared.iter().map(|i| i.name.as_str()).collect();
+        c.info(format!(
+            "{} cables share the addresses 169.254.x.x ({}). cablecopy finds the right one for each \
+             computer, and the pages it shares here work on all of them. Other programs on this \
+             computer, such as a browser that opens a page shared by one of the others, go to one of \
+             the cables only. `cablecopy web --dhcp` here gives each cable its own addresses",
+            shared.len(),
+            ports.join(", ")
+        ));
+    }
 
     println!("Peer");
     let (me, local) = (cablecopy::util::hostname(), discovery::local_ips());
-    let mut targets: Vec<Target> = Vec::new();
+    // One entry for each computer.
+    let mut targets: Vec<Vec<Target>> = Vec::new();
     match to.filter(|t| !crate::is_auto(t)) {
         Some(t) => {
             let t = netif::with_port(&t, port);
             match connect::targets_for(&t) {
-                Ok(ts) => targets = ts,
+                Ok(ts) => targets.push(ts),
                 Err(e) => c.bad(format!("cannot resolve {t}: {e}")),
             }
         }
@@ -174,22 +212,11 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
                 }
                 let others: Vec<&cablecopy::discovery::Peer> =
                     peers.iter().filter(|p| !p.is_self(&me, &local)).collect();
-                if let Some(p) = others.first() {
-                    targets = p.targets.clone();
-                    c.info(format!(
-                        "testing {} ({}), picked automatically as `send --to auto` would",
-                        p.beacon.host, p.beacon.os
-                    ));
-                    if others.len() > 1 {
-                        c.hmm(format!(
-                            "{} other receivers heard; testing {} (pick with --to)",
-                            others.len(),
-                            p.beacon.host
-                        ));
-                    }
+                if !others.is_empty() {
+                    targets = others.iter().map(|p| p.targets.clone()).collect();
                 } else if let Some(p) = peers.first() {
                     c.hmm("only this machine's own beacon was heard; testing it locally".into());
-                    targets = p.targets.clone();
+                    targets.push(p.targets.clone());
                 }
                 if peers.is_empty() {
                     c.hmm(format!(
@@ -201,8 +228,8 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
             Err(e) => c.hmm(format!("discovery listen failed: {e}")),
         },
     }
-    if !targets.is_empty() {
-        test_targets(&mut c, &targets, port);
+    for ts in &targets {
+        test_targets(&mut c, ts, port);
     }
 
     println!("Firewall");
@@ -219,6 +246,11 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
     for t in targets {
         let start = Instant::now();
         match connect::connect(t, Duration::from_secs(3)) {
+            // A typed address is tried on every cable, and is on one.
+            Err(e) if targets.iter().filter(|o| o.addr == t.addr).count() > 1 => {
+                c.info(format!("not reached at {}: {e}", t.describe()));
+                continue;
+            }
             Err(e) => c.hmm(format!("cannot connect to {}: {e}", t.describe())),
             Ok(s) => match hello(s) {
                 Ok(ack) => {
@@ -244,7 +276,7 @@ fn test_targets(c: &mut Checker, targets: &[Target], port: u16) {
             let plain = Target::unbound(t.addr);
             if connect::connect(&plain, Duration::from_secs(2)).is_err() {
                 c.hmm(format!(
-                    "{} is unreachable without pinning to the Thunderbolt interface: another \
+                    "{} is unreachable without pinning to its cable: another \
                      interface claims 169.254.0.0/16 (see Routes). cablecopy pins its connections, \
                      but other programs (ping, SMB) will go the wrong way",
                     t.addr.ip()
@@ -365,8 +397,10 @@ pub fn parse_mac_routes(out: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Windows: the best 169.254.0.0/16 metric on the Thunderbolt link and the
-/// other interfaces that tie or beat it. `None` if the link has no route.
+/// Windows: the 169.254.0.0/16 metric of the cable that has it hardest (the
+/// highest one) and the interfaces other than cables that tie or beat it.
+/// `None` if no cable has a route. Other cables are not rivals: each leads
+/// to its own computer.
 pub fn win_route_rivals(rs: &[WinRoute], tb: &[Iface]) -> Option<(u32, Vec<String>)> {
     let is_tb = |name: &str, idx: u32| {
         tb.iter()
@@ -376,7 +410,7 @@ pub fn win_route_rivals(rs: &[WinRoute], tb: &[Iface]) -> Option<(u32, Vec<Strin
         .iter()
         .filter(|r| is_tb(&r.alias, r.ifindex))
         .map(|r| r.metric)
-        .min()?;
+        .max()?;
     let rivals = rs
         .iter()
         .filter(|r| !is_tb(&r.alias, r.ifindex) && r.metric <= best)
@@ -1019,6 +1053,14 @@ Ok.
         let fine = parse_win_routes("7|Ethernet 5|256|1\n12|Tailscale|256|5\n");
         assert!(metric_targets(&fine, &tb).is_empty());
         assert!(metric_targets(&parse_win_routes("12|Tailscale|0|5\n"), &tb).is_empty());
+        // Two cables do not compete, but each has to beat the VPN.
+        let mut e = Iface::new("Ethernet");
+        e.index = 9;
+        let two = vec![tb[0].clone(), e];
+        let tie = parse_win_routes("7|Ethernet 5|256|15\n9|Ethernet|256|15\n");
+        assert!(metric_targets(&tie, &two).is_empty());
+        let one = parse_win_routes("7|Ethernet 5|256|1\n9|Ethernet|256|25\n12|Tailscale|256|5\n");
+        assert_eq!(metric_targets(&one, &two), vec![7, 9]);
     }
 
     #[test]

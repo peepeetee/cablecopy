@@ -40,10 +40,10 @@ jobs:
           cargo run --quiet --locked -- interfaces --all
           cargo run --quiet --locked -- setup --dry-run
       # What the unit tests cannot do: change the machine's network.
-      - name: web --dhcp between simulated computers (Linux)
+      - name: one and two cables between simulated computers (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y dnsmasq-base udhcpc
+          sudo apt-get update && sudo apt-get install -y dnsmasq-base udhcpc avahi-daemon
           cargo build --quiet --locked
           sudo scripts/test-cables.sh target/debug/cablecopy
       - name: web --dhcp on a real port (macOS)
@@ -51,16 +51,17 @@ jobs:
         run: |
           sudo -E "$(which cargo)" test --locked --lib real_port -- --ignored --nocapture
           cargo build --quiet --locked
-          # Two ports with a cable between them, both on this machine.
-          sudo ifconfig feth0 create; sudo ifconfig feth1 create
-          sudo ifconfig feth0 peer feth1
-          sudo ifconfig feth0 up; sudo ifconfig feth1 up
+          # Two cables, all four ends on this machine.
+          for i in 0 1 2 3; do sudo ifconfig feth$i create; done
+          sudo ifconfig feth0 peer feth1; sudo ifconfig feth2 peer feth3
+          for i in 0 1 2 3; do sudo ifconfig feth$i up; done
           sudo -E "$(which cargo)" test --locked --lib mac_client -- --ignored --nocapture
           sudo ipconfig set feth1 NONE
-          sudo target/debug/cablecopy web README.md --no-upload --dhcp --dhcp-port feth0 > log 2>&1 &
-          for i in $(seq 40); do grep -q '^      http://' log && break; sleep 0.5; done
-          cat log; ifconfig feth0
+          sudo target/debug/cablecopy web README.md --no-upload --dhcp --dhcp-port feth0 --dhcp-port feth2 > log 2>&1 &
+          for i in $(seq 60); do grep -q '^      http://172' log && break; sleep 0.5; done
+          cat log; ifconfig feth0; ifconfig feth2
           ifconfig feth0 | grep -q 'inet 192.168.67.1 netmask 0xfffffffc'
+          ifconfig feth2 | grep -q 'inet 172.16.67.1 netmask 0xfffffffc'
           # 401: the page answers, and this machine is not the one at the other end.
           test "$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://192.168.67.1/)" = 401
           # It keeps asking for other DHCP servers; seen from the other end.
@@ -68,6 +69,7 @@ jobs:
           sudo pkill -9 -f 'cablecopy web'
           sleep 3
           ! ifconfig feth0 | grep 192.168.67.1
+          ! ifconfig feth2 | grep 172.16.67.1
       - name: web --dhcp on a real port (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -75,12 +77,14 @@ jobs:
           cargo test --locked --lib real_port -- --ignored --nocapture
           if ($LASTEXITCODE) { exit 1 }
           cargo build --quiet --locked
-          # A virtual switch as the cable, with a port at each end. This
-          # machine's DHCP client on "pc2" plays the other computer.
+          # Two virtual switches as the cables, with a port at each end. This
+          # machine's DHCP client on "pc2" and "pc3" plays the others.
           New-VMSwitch -Name cable -SwitchType Internal | Out-Null
           Add-VMNetworkAdapter -ManagementOS -SwitchName cable -Name pc2
+          New-VMSwitch -Name second -SwitchType Internal | Out-Null
+          Add-VMNetworkAdapter -ManagementOS -SwitchName second -Name pc3
           $p = Start-Process target\debug\cablecopy.exe -PassThru -RedirectStandardOutput log `
-            -ArgumentList 'web README.md --no-upload --dhcp --dhcp-port "vEthernet (cable)"'
+            -ArgumentList 'web README.md --no-upload --dhcp --dhcp-port "vEthernet (cable)" --dhcp-port "vEthernet (second)"'
           function Wait-For($what, $test) {
             foreach ($i in 1..80) { if (& $test) { "ok: $what"; return }; Start-Sleep -Milliseconds 500 }
             Get-Content log; Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength, PrefixOrigin
@@ -88,14 +92,16 @@ jobs:
           }
           Wait-For 'this computer has the address' { Get-NetIPAddress 192.168.67.1 -ErrorAction Ignore }
           Wait-For 'the DHCP client got the other one' { Get-NetIPAddress 192.168.67.2 -PrefixOrigin Dhcp -ErrorAction Ignore }
+          Wait-For 'the same on the second cable' { (Get-NetIPAddress 172.16.67.1 -ErrorAction Ignore) -and (Get-NetIPAddress 172.16.67.2 -PrefixOrigin Dhcp -ErrorAction Ignore) }
           Wait-For 'and it is told' { Select-String -Quiet 'connected as 192.168.67.2' log }
           Wait-For 'the port is still automatic' { (Get-NetIPInterface -InterfaceAlias 'vEthernet (cable)' -AddressFamily IPv4).Dhcp -eq 'Enabled' }
           Wait-For 'the page answers' { (Invoke-WebRequest http://192.168.67.1:46704/ -SkipHttpErrorCheck).Content -match 'cablecopy' }
-          Wait-For 'three firewall rules' { @(Get-NetFirewallRule -DisplayName cablecopy-dhcp -ErrorAction Ignore).Count -eq 3 }
+          Wait-For 'the page answers on the second cable' { (Invoke-WebRequest http://172.16.67.1:46704/ -SkipHttpErrorCheck).Content -match 'cablecopy' }
+          Wait-For 'three firewall rules for each' { @(Get-NetFirewallRule -DisplayName cablecopy-dhcp -ErrorAction Ignore).Count -eq 6 }
           Get-Content log
           # A crash: no chance to clean up for the first process.
           $p.Kill()
-          Wait-For 'address gone' { -not (Get-NetIPAddress 192.168.67.1 -ErrorAction Ignore) }
+          Wait-For 'addresses gone' { -not (Get-NetIPAddress 192.168.67.1, 172.16.67.1 -ErrorAction Ignore) }
           Wait-For 'firewall rules gone' { -not (Get-NetFirewallRule -DisplayName cablecopy-dhcp -ErrorAction Ignore) }
           Wait-For 'helper gone' { -not (Get-Process cablecopy -ErrorAction Ignore) }
 

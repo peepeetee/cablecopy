@@ -104,8 +104,9 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
     }
     if undo {
         s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80 (and those of the former names usb4xfer and tbxfer)'\n";
-        s += "foreach ($x in (Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'USB4|Thunderbolt' })) {\n\
+        s += "foreach ($x in (Get-NetAdapter)) {\n\
                 $i = Get-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue\n\
+                if ($x.InterfaceDescription -notmatch 'USB4|Thunderbolt' -and -not ($i.InterfaceMetric -eq 1 -and $x.MediaType -eq '802.3')) { continue }\n\
                 if ($i -and $i.AutomaticMetric -ne 'Enabled') {\n\
                   Set-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -AutomaticMetric Enabled\n\
                   Write-Output (\"restored the automatic IPv4 interface metric of '\" + $x.Name + \"'\")\n\
@@ -154,14 +155,19 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
               Write-Output (\"set network profile of '\" + $x.Name + \"' (\" + $x.InterfaceDescription + \") to Private\")\n\
             } catch { Write-Output (\"could not set profile of '\" + $x.Name + \"': \" + $_.Exception.Message) }\n\
           }\n";
+    let ours = metric_ifs
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     for i in metric_ifs {
         s += &format!(
             "try {{\n\
                Set-NetIPInterface -InterfaceIndex {i} -AddressFamily IPv4 -InterfaceMetric 1 -ErrorAction Stop\n\
-               Write-Output 'set the IPv4 interface metric of the USB4 link (ifIndex {i}) to 1, so 169.254.x.x goes over the cable (setup --undo restores automatic)'\n\
+               Write-Output 'set the IPv4 interface metric of the cable link (ifIndex {i}) to 1, so 169.254.x.x goes over the cable (setup --undo restores automatic)'\n\
              }} catch {{ Write-Output ('could not set the interface metric of ifIndex {i}: ' + $_.Exception.Message) }}\n\
              $r = @(Get-NetRoute -InterfaceIndex {i} -AddressFamily IPv4 -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue)\n\
-             $o = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue | Where-Object {{ $_.ifIndex -ne {i} }} | \
+             $o = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue | Where-Object {{ $_.ifIndex -notin @({ours}) }} | \
                ForEach-Object {{ $_.RouteMetric + (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4).InterfaceMetric }})\n\
              if ($r.Count -gt 0 -and $o.Count -gt 0 -and ($r[0].RouteMetric + 1) -ge ($o | Measure-Object -Minimum).Minimum) {{\n\
                try {{\n\
@@ -214,8 +220,8 @@ fn setup_windows(o: &Opts) -> Result<()> {
     };
     if o.elevated_log.is_none() && !metric_ifs.is_empty() {
         println!(
-            "another interface (Tailscale or a VPN?) claims 169.254.0.0/16 ahead of the USB4 link; \
-             setup will also set the USB4 link's IPv4 interface metric to 1 so browsers and other \
+            "another interface (Tailscale or a VPN?) claims 169.254.0.0/16 ahead of a cable link; \
+             setup will also set the cable links' IPv4 interface metric to 1 so browsers and other \
              programs reach the peer over the cable (--keep-metric to leave it)"
         );
     }

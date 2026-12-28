@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- On a Mac with a recent macOS (seen on 27.3), `interfaces`, `doctor` and the app list a paired computer on the cable again. macOS hides it from cablecopy in the system's list of computers, so cablecopy now asks for paired computers by name. An unpaired computer that answers no question may still be missing.
+
 ## v0.7.0
 
 - Share page: one large choice between loose files and one .zip, at the top of the page. The same choice opens for a folder and for selected items, so a selection can now be fetched with a command too. The page remembers it.

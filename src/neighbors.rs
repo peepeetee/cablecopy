@@ -4,8 +4,11 @@
 //!
 //! Only direct cables are asked, never a network. A computer shows its
 //! address by talking to this one (the system's neighbor table) or by
-//! answering a question to everyone; then it is asked for its name in every
+//! answering a question to everyone, or to the paired computers by name; then it is asked for its name in every
 //! way that some system answers. One that gives none keeps its address.
+//!
+//! macOS 27 leaves computers out of the neighbor table when a program that is
+//! not Apple's reads it, without an error. Nothing here may depend on it.
 
 use crate::names;
 use crate::netif::{self, Iface, Kind};
@@ -78,13 +81,7 @@ impl Neighbors {
                 *me.cables.lock().unwrap() = cables.clone();
                 heard.follow(&cables);
                 me.round(&cables);
-                heard.take(|ifindex, b, ip| {
-                    let on = cables.iter().find(|c| c.index == ifindex);
-                    let ours = |c: &Iface| c.addrs.iter().any(|a| a.ip == ip);
-                    if on.is_some_and(|c| !ours(c)) && usable(&ip, &[]) {
-                        me.note(ifindex, ip, None, names::host_in(b, &ip), false);
-                    }
-                });
+                me.overheard(&heard, &cables);
                 drop(me);
                 rounds += 1;
                 std::thread::sleep(Duration::from_secs(if rounds < 5 { 2 } else { 5 }));
@@ -98,9 +95,22 @@ impl Neighbors {
         let me = Arc::new(Neighbors::default());
         let cables = netif::cables();
         if !cables.is_empty() {
+            let mut heard = Overheard::default();
+            heard.follow(&cables);
             me.round(&cables);
+            me.overheard(&heard, &cables);
         }
         me
+    }
+
+    fn overheard(&self, heard: &Overheard, cables: &[Iface]) {
+        heard.take(|ifindex, b, ip| {
+            let on = cables.iter().find(|c| c.index == ifindex);
+            let ours = |c: &Iface| c.addrs.iter().any(|a| a.ip == ip);
+            if on.is_some_and(|c| !ours(c)) && usable(&ip, &[]) {
+                self.note(ifindex, ip, None, names::host_in(b, &ip), false);
+            }
+        });
     }
 
     /// The cables that are watched, as of a few seconds ago at most.
@@ -173,6 +183,26 @@ impl Neighbors {
             n.name = name;
             n.sure = sure;
         }
+        // Without hardware addresses, the name shows that two addresses on
+        // one cable are one computer.
+        l.retain(|o| {
+            let same = o.ifindex == ifindex
+                && o.name.is_some()
+                && o.name == n.name
+                && (o.mac.is_none() || n.mac.is_none() || o.mac == n.mac);
+            if same {
+                let more: Vec<IpAddr> = o
+                    .ips
+                    .iter()
+                    .filter(|i| !n.ips.contains(i))
+                    .copied()
+                    .collect();
+                n.ips.extend(more);
+                n.mac = n.mac.or(o.mac);
+                n.sure |= o.sure;
+            }
+            !same
+        });
         l.push(n);
         l.sort_by_key(|n| (n.ifindex, n.ip()));
     }
@@ -200,8 +230,12 @@ impl Neighbors {
                 })
             })
             .collect();
+        let paired = crate::auth::peer_names();
         for s in &socks {
             s.ask_everyone();
+            for host in &paired {
+                s.ask_for(host);
+            }
         }
         self.hear(&socks, &ours, Duration::from_millis(600));
         for (ifindex, ips) in pings.into_iter().filter_map(|p| p.join().ok()) {
@@ -418,6 +452,20 @@ impl Socks {
         self.send(self.broadcast.into(), names::NETBIOS_PORT, &q);
     }
 
+    /// Get the computer called `host` to show its addresses, if it is there.
+    fn ask_for(&self, host: &str) {
+        for (mdns, port, v4, v6) in [
+            (true, names::MDNS_PORT, names::MDNS4, names::MDNS6),
+            (false, names::LLMNR_PORT, names::LLMNR4, names::LLMNR6),
+        ] {
+            for (to, is6) in [(IpAddr::from(v4), false), (IpAddr::from(v6), true)] {
+                if let Some(q) = names::host_query(host, mdns, is6, 5) {
+                    self.send(to, port, &q);
+                }
+            }
+        }
+    }
+
     /// Ask the computer at `ip` for its name.
     fn ask(&self, ip: &IpAddr) {
         let q = names::ptr_query(&names::reverse_name(ip), 3);
@@ -524,6 +572,21 @@ mod tests {
         n.learn(9, ip("169.254.1.1"), None, false);
         assert_eq!(n.on(9)[0].show().unwrap(), "169.254.1.1");
         assert_eq!(n.on(7)[0].show().unwrap(), "Mac");
+    }
+
+    #[test]
+    fn one_computer_by_its_name() {
+        let n = Neighbors::default();
+        n.note(7, ip("fe80::1"), None, Some("PC".into()), false);
+        n.note(7, ip("169.254.1.1"), None, Some("PC".into()), false);
+        assert_eq!(n.on(7).len(), 1);
+        assert_eq!(n.on(7)[0].ips.len(), 2);
+        // Two with one name, but different hardware, or on another cable.
+        n.note(7, ip("fe80::1"), Some([2, 0, 0, 0, 0, 1]), None, false);
+        let other = Some([2, 0, 0, 0, 0, 2]);
+        n.note(7, ip("169.254.1.9"), other, Some("PC".into()), false);
+        n.note(9, ip("169.254.1.1"), None, Some("PC".into()), false);
+        assert_eq!((n.on(7).len(), n.on(9).len()), (2, 1));
     }
 
     #[test]

@@ -455,6 +455,7 @@
     "{0} is unreachable without pinning to its cable: another interface claims 169.254.0.0/16 (see Routes). cablecopy pins its connections, but other programs (ping, SMB) will go the wrong way": "若不指定連接線的介面，就無法連到 {0}：另一個介面佔用了 169.254.0.0/16（請見「路由」）。cablecopy 會指定介面，但其他程式（ping、SMB）會走錯路徑",
     "run `cablecopy setup`: one UAC prompt adds rules for the cable only and sets the link to Private": "請執行 `cablecopy setup`：只需一次 UAC 提示，就會加入僅限連接線的規則，並將連線設為私人",
     "Computers on the cables": "連接線上的電腦",
+    "{0}: no computer has answered. Recent macOS versions hide computers from cablecopy until they answer or are paired, so this does not mean that the cable is broken": "{0}：沒有電腦回應。較新的 macOS 會對 cablecopy 隱藏電腦，直到它們回應或已配對，因此這不表示連接線有問題",
     "{0}: nobody seen yet (is the computer there awake, and has it an address?)": "{0}：尚未看到任何電腦（那台電腦是否已喚醒，並有位址？）",
     "a computer that gives no name": "未提供名稱的電腦",
     "no direct cable to another computer is up": "沒有作用中的直連連接線",

@@ -185,6 +185,12 @@ fn read_peers(p: &Path) -> io::Result<Vec<PeerRec>> {
     }
 }
 
+/// The names of the paired machines; none if they cannot be read.
+pub fn peer_names() -> Vec<String> {
+    let peers = read_peers(&config_dir().join("peers.json")).unwrap_or_default();
+    peers.into_iter().map(|p| p.name).collect()
+}
+
 fn write_private(p: &Path, b: &[u8]) -> io::Result<()> {
     let tmp = p.with_extension("new");
     {

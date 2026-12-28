@@ -1993,10 +1993,12 @@ impl WebServer {
                 "Letters and digits; case and dashes do not matter.",
             )
         };
+        let lang = lang_js();
         let body = fill(
             KEY_HTML,
             &[
                 ("CSS", CSS),
+                ("LANG", &lang),
                 ("ICONS", ICONS),
                 ("HOST", &html_escape(&self.host)),
                 ("PLACE", self.key_place()),
@@ -2222,10 +2224,12 @@ impl WebServer {
             .last()
             .cloned()
             .unwrap_or_else(|| "shared files".into());
+        let lang = lang_js();
         let body = fill(
             SHARE_HTML,
             &[
                 ("CSS", CSS),
+                ("LANG", &lang),
                 ("ICONS", ICONS),
                 ("TITLE", &html_escape(&title)),
                 ("HOST", &html_escape(&self.host)),
@@ -2492,10 +2496,169 @@ const KEY_HTML: &str = include_str!("web/key.html");
 const CSS: &str = include_str!("web/share.css");
 const JS: &str = include_str!("web/share.js");
 const ICONS: &str = include_str!("web/icons.svg");
+const LANG_JS: &str = include_str!("web/lang.js");
+/// Traditional Chinese for the pages here and the app's: "ui" has the texts
+/// in the HTML and scripts, "msg" those made in Rust ({0}: any text).
+const ZH_HANT: &str = include_str!("web/zh-hant.json");
+
+/// The script that puts a page in the browser's language.
+pub fn lang_js() -> String {
+    // Safe inside <script>, like BOOT.
+    LANG_JS.replace("{{ZH}}", &ZH_HANT.replace('<', "\\u003c"))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    /// The English texts of a script: the first argument of every `L('...')`.
+    fn script_texts(js: &str) -> BTreeSet<String> {
+        js.split("L(")
+            .skip(1)
+            .zip(js.split("L("))
+            .filter(|(_, before)| !before.ends_with(|c: char| c.is_ascii_alphanumeric()))
+            .filter_map(|(s, _)| s.strip_prefix('\'')?.split_once('\''))
+            .map(|(t, _)| t.to_string())
+            .collect()
+    }
+
+    /// The texts and tooltips in a page's HTML, without its scripts.
+    fn html_texts(html: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut skip = None;
+        for part in html.split('<').skip(1) {
+            let (tag, text) = part.split_once('>').unwrap_or((part, ""));
+            let name = tag.split_whitespace().next().unwrap_or("");
+            if let Some(end) = skip {
+                if name != end {
+                    continue;
+                }
+                skip = None;
+            }
+            match name {
+                "script" => skip = Some("/script"),
+                "style" => skip = Some("/style"),
+                "noscript" => skip = Some("/noscript"),
+                _ => {}
+            }
+            for a in ["title=\"", "placeholder=\"", "aria-label=\"", "alt=\""] {
+                if let Some((_, v)) = tag.split_once(a) {
+                    out.insert(v.split('"').next().unwrap().to_string());
+                }
+            }
+            // A page with a value in the text is matched as a message.
+            let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if skip.is_none() && !t.contains("{{") {
+                out.insert(t);
+            }
+        }
+        out.retain(|t| {
+            t != "cablecopy" && t.contains(|c: char| c.is_alphabetic()) && !t.contains("{{")
+        });
+        out
+    }
+
+    /// Every text of the pages has a Traditional Chinese one, and nothing in
+    /// the list is left over from a text that has changed.
+    #[test]
+    fn traditional_chinese_is_complete() {
+        let app = include_str!("app.html");
+        let zh: serde_json::Value = serde_json::from_str(ZH_HANT).unwrap();
+        let sec = |n: &str| zh[n].as_object().unwrap().clone();
+        let (ui, msg) = (sec("ui"), sec("msg"));
+
+        let mut used = script_texts(app);
+        used.extend(script_texts(JS));
+        for h in [app, SHARE_HTML, KEY_HTML] {
+            used.extend(html_texts(h));
+        }
+        let missing: Vec<_> = used.iter().filter(|k| !ui.contains_key(*k)).collect();
+        assert!(
+            missing.is_empty(),
+            "add to \"ui\" in src/web/zh-hant.json: {missing:#?}"
+        );
+        let stale: Vec<_> = ui.keys().filter(|k| !used.contains(*k)).collect();
+        assert!(
+            stale.is_empty(),
+            "not used any more, remove from \"ui\": {stale:#?}"
+        );
+
+        // Messages: each fixed part must still be somewhere in the program.
+        let mut src = String::new();
+        for s in [
+            include_str!("app.rs"),
+            include_str!("auth.rs"),
+            include_str!("client.rs"),
+            include_str!("connect.rs"),
+            include_str!("discovery.rs"),
+            include_str!("doctor.rs"),
+            include_str!("dropped.rs"),
+            include_str!("main.rs"),
+            include_str!("server.rs"),
+            include_str!("web.rs"),
+            SHARE_HTML,
+            KEY_HTML,
+        ] {
+            // "a \<newline>   b" is "a b" in Rust.
+            let mut lines = s.lines().peekable();
+            while let Some(l) = lines.next() {
+                match l.strip_suffix('\\') {
+                    Some(l) => {
+                        src.push_str(l);
+                        if let Some(n) = lines.peek_mut() {
+                            *n = n.trim_start();
+                        }
+                    }
+                    None => {
+                        src.push_str(l);
+                        src.push('\n');
+                    }
+                }
+            }
+        }
+        let src = src
+            .replace("\\\"", "\"")
+            .replace("<code>", "")
+            .replace("</code>", "");
+        let holes = |s: &str| {
+            (0..10)
+                .filter(|i| s.contains(&format!("{{{i}}}")))
+                .collect::<Vec<u32>>()
+        };
+        let parts = |s: &str| {
+            let mut s = s.to_string();
+            for i in 0..10 {
+                s = s.replace(&format!("{{{i}}}"), "\0");
+            }
+            s.split('\0').map(String::from).collect::<Vec<_>>()
+        };
+        let mut stale = Vec::new();
+        for k in msg.keys() {
+            assert!(parts(k).concat().len() > 1, "{k:?} matches anything");
+            stale.extend(
+                parts(k)
+                    .into_iter()
+                    .filter(|p| !src.contains(p))
+                    .map(|p| (k, p)),
+            );
+        }
+        assert!(
+            stale.is_empty(),
+            "\"msg\" texts not in the program any more: {stale:#?}"
+        );
+        for (k, v) in ui.iter().chain(&msg) {
+            let v = v.as_str().unwrap();
+            // A message may leave a value out (a name said twice, say).
+            assert!(holes(v).iter().all(|h| holes(k).contains(h)), "{k:?}");
+            assert!(msg.contains_key(k) || holes(k) == holes(v), "{k:?}");
+            assert!(!v.trim().is_empty(), "{k:?}");
+        }
+        // The app's page puts these into HTML as they are.
+        for v in ui.values() {
+            assert!(!v.as_str().unwrap().contains(['<', '>', '&', '"']), "{v}");
+        }
+    }
 
     #[test]
     fn ranges() {

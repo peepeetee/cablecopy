@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- The app, the share page and its key page are in Traditional Chinese for every Chinese locale (`zh-TW`, `zh-HK`, `zh-CN`, `zh`, ...), and in English for the others. The terminal commands stay in English.
+
 ## v0.5.0
 
 - Share page: folders can be downloaded without a .zip, right from the top of the page: with a command to paste on the other computer, which keeps the subfolders (PowerShell on Windows, `curl` and `tar` elsewhere), or file by file.

@@ -160,7 +160,7 @@ fn key_is_required() {
     assert!(!f.dir.path().join("up/a").exists());
     let r = c.req("GET", "/?k=aaaaaa", &[], b"");
     assert_eq!(r.code, 401);
-    assert!(String::from_utf8_lossy(&r.body).contains("not right"));
+    assert!(String::from_utf8_lossy(&r.body).contains("id=kerr>That key is not right"));
     // A wrong cookie does not count either.
     let mut c = Conn::new(&f.addr);
     let r = c.req("GET", "/", &[("Cookie", "cablecopy_session=nope")], b"");
@@ -185,14 +185,14 @@ fn short_key_has_ten_tries() {
     for k in ["0000", "0000", "0000", "123", "k7m2qp"] {
         let r = Conn::new(&f.addr).req("GET", &format!("/?k={k}"), &[], b"");
         assert_eq!(r.code, 401);
-        assert!(String::from_utf8_lossy(&r.body).contains("not right"));
+        assert!(String::from_utf8_lossy(&r.body).contains("id=kerr>That key is not right"));
     }
     let hs: Vec<_> = (1..=40)
         .map(|i| {
             let addr = f.addr.clone();
             std::thread::spawn(move || {
                 let r = Conn::new(&addr).req("GET", &format!("/?k={i:04}"), &[], b"");
-                String::from_utf8_lossy(&r.body).contains("not right")
+                String::from_utf8_lossy(&r.body).contains("id=kerr>That key is not right")
             })
         })
         .collect();
@@ -201,7 +201,7 @@ fn short_key_has_ten_tries() {
     assert_eq!(judged.filter(|x| *x).count(), 8);
     let r = Conn::new(&f.addr).req("GET", "/?k=4071", &[], b"");
     assert_eq!(r.code, 401);
-    assert!(String::from_utf8_lossy(&r.body).contains("Too many"));
+    assert!(String::from_utf8_lossy(&r.body).contains("id=kerr>Too many wrong keys"));
     let r = c.req("GET", "/", &[("Cookie", &cookie)], b"");
     assert_eq!(r.code, 200);
 }

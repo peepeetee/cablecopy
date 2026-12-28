@@ -196,6 +196,7 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
 </div>
 <div id="toast"></div>
 <script>
+{{LANG}}
 (function(){
 var T=(location.hash.match(/t=([0-9a-f]+)/)||[])[1]||'';
 var $=function(id){return document.getElementById(id)};
@@ -204,8 +205,8 @@ var PAGE='';while(PAGE.length<16)PAGE+=Math.random().toString(36).slice(2);PAGE=
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function hb(n){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?2:1):n)+' '+u[i]}
 function toast(m){var t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove('on')},3500)}
-function api(method,path,body){return fetch(path,{method:method,headers:{'X-Token':T,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}).then(function(r){return r.json().catch(function(){return{error:'HTTP '+r.status}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
-if(!T){document.body.innerHTML='<p style="padding:24px">Open cablecopy from the address it printed (it carries the access token).</p>';return}
+function api(method,path,body){return fetch(path,{method:method,headers:{'X-Token':T,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}).then(function(r){return r.json().catch(function(){return{error:'HTTP '+r.status}}).then(function(j){if(!r.ok)throw new Error(LM(j.error||('HTTP '+r.status)));return j})})}
+if(!T){document.body.innerHTML='<p style="padding:24px">'+L('Open cablecopy from the address it printed (it carries the access token).')+'</p>';return}
 
 document.querySelectorAll('.tab').forEach(function(b){b.onclick=function(){tab=b.dataset.t;document.querySelectorAll('.tab').forEach(function(x){x.classList.toggle('on',x===b)});['send','receive','doctor','share'].forEach(function(k){$('t-'+k).classList.toggle('hide',k!==tab)})}});
 
@@ -215,23 +216,23 @@ $('other').oninput=function(){if($('other').value.trim()){sel=null}renderPeers()
 
 function renderPeers(){var ps=S.peers||[],h='';
 if(!sel&&!$('other').value.trim()&&ps.length===1&&!renderPeers.auto){sel=ps[0].addr;renderPeers.auto=1}
-if(!ps.length)h='<div class="empty">'+(S.discovery===false?'Discovery is off.':'No other machine found yet. Run cablecopy (serve or app, receiving) on the other machine and connect the cable.')+'</div>';
+if(!ps.length)h='<div class="empty">'+(S.discovery===false?L('Discovery is off.'):L('No other machine found yet. Run cablecopy (serve or app, receiving) on the other machine and connect the cable.'))+'</div>';
 ps.forEach(function(p){var mtu=p.mtu?('MTU '+p.mtu):'MTU ?';
-h+='<div class="peer'+(p.addr===sel?' sel':'')+'" data-a="'+esc(p.addr)+'"><div class="n"><span>'+esc(p.name)+'</span><span class="badge '+(p.paired?'ok':'no')+'">'+(p.paired?'paired':'not paired')+'</span></div>'+
-'<div class="d">'+esc(p.os)+' · '+esc(mtu)+' · via '+esc(p.iface)+'</div><div class="d">'+esc(p.addrs.join(', '))+'</div>'+
-(p.key?'<div class="d">key '+esc(p.key)+'</div>':'')+(p.mtu_warning?'<div class="d" style="color:var(--warn)">'+esc(p.mtu_warning)+'</div>':'')+'</div>'});
+h+='<div class="peer'+(p.addr===sel?' sel':'')+'" data-a="'+esc(p.addr)+'"><div class="n"><span>'+esc(p.name)+'</span><span class="badge '+(p.paired?'ok':'no')+'">'+(p.paired?L('paired'):L('not paired'))+'</span></div>'+
+'<div class="d">'+esc(p.os+' · '+mtu+' · '+L('via {0}',p.iface))+'</div><div class="d">'+esc(p.addrs.join(', '))+'</div>'+
+(p.key?'<div class="d">'+esc(L('key {0}',p.key))+'</div>':'')+(p.mtu_warning?'<div class="d" style="color:var(--warn)">'+esc(LM(p.mtu_warning))+'</div>':'')+'</div>'});
 $('peers').innerHTML=h;
 $('peers').querySelectorAll('.peer').forEach(function(d){d.onclick=function(){sel=d.dataset.a;$('other').value='';renderPeers();renderSend()}})}
 
-function renderSend(){var l=peerLabel();$('to').textContent=l||'pick a machine on the left';
-var h='';picked.forEach(function(p,i){h+='<li><span>'+esc(p)+'</span><button class="x" data-i="'+i+'" title="Remove">×</button></li>'});
-dropped.forEach(function(d,i){h+='<li><span>'+esc(d.names.slice(0,5).join(', ')+(d.names.length>5?' and '+(d.names.length-5)+' more':''))+' <span class="sub">'+files(d.files.length)+', '+hb(d.size)+'</span></span><button class="x" data-d="'+i+'" title="Remove">×</button></li>'});
+function renderSend(){var l=peerLabel();$('to').textContent=l||L('pick a machine on the left');
+var h='';picked.forEach(function(p,i){h+='<li><span>'+esc(p)+'</span><button class="x" data-i="'+i+'" title="'+L('Remove')+'">×</button></li>'});
+dropped.forEach(function(d,i){h+='<li><span>'+esc(d.names.length>5?L('{0} and {1} more',d.names.slice(0,5).join(L(', ')),d.names.length-5):d.names.join(L(', ')))+' <span class="sub">'+files(d.files.length)+', '+hb(d.size)+'</span></span><button class="x" data-d="'+i+'" title="'+L('Remove')+'">×</button></li>'});
 $('sel').innerHTML=h;
 $('sel').querySelectorAll('.x').forEach(function(b){b.onclick=function(){if(b.dataset.d)dropped.splice(+b.dataset.d,1);else picked.splice(+b.dataset.i,1);renderSend()}});
 $('go').disabled=!(l&&(picked.length||dropped.length))}
 
-function files(n){return n+(n===1?' file':' files')}
-function choose(folder){return api('POST','/api/pick',{folder:folder}).then(function(j){return j.paths})}
+function files(n){return n===1?L('{0} file',n):L('{0} files',n)}
+function choose(folder){return api('POST','/api/pick',{folder:folder,lang:document.documentElement.lang}).then(function(j){return j.paths})}
 function pick(folder){choose(folder).then(function(ps){ps.forEach(function(p){if(picked.indexOf(p)<0)picked.push(p)});renderSend()}).catch(function(e){toast(e.message)})}
 $('pfiles').onclick=function(){pick(false)};$('pfolder').onclick=function(){pick(true)};
 
@@ -252,7 +253,7 @@ z.addEventListener('drop',function(e){var items=e.dataTransfer.items,o={files:[]
 if(items&&items.length&&items[0].webkitGetAsEntry){for(var i=0;i<items.length;i++){var en=items[i].webkitGetAsEntry();if(en){o.names.push(en.name);ps.push(walk(en,'',o))}}}
 else{var fs=e.dataTransfer.files;for(var j=0;j<fs.length;j++){o.names.push(fs[j].name);o.files.push({file:fs[j],rel:fs[j].name})}}
 Promise.all(ps).then(function(){o.files.forEach(function(x){o.size+=x.file.size});
-if(o.bad)toast(o.bad+' item(s) could not be read and are left out');
+if(o.bad)toast(L('{0} item(s) could not be read and are left out',o.bad));
 if(o.files.length||o.dirs.length)done(o)})})}
 document.addEventListener('dragover',function(e){e.preventDefault()});document.addEventListener('drop',function(e){e.preventDefault()});
 dropzone($('drop'),function(o){dropped.push(o);renderSend()});
@@ -281,10 +282,10 @@ for(var n=0;n<4&&!why;n++){
 if(n)await new Promise(function(r){setTimeout(r,300)});
 try{return await call('PUT','/api/drop/data?page='+PAGE+'&id='+j.id,new Blob(j.pieces.map(function(p){return fs[p[0]].file.slice(p[1],p[1]+p[2])})))}
 catch(e){why=await blame(j,fs)}}
-await api('POST','/api/drop/fail',{page:PAGE,id:j.id,error:why||'the browser could not pass the file on'});return{}}
+await api('POST','/api/drop/fail',{page:PAGE,id:j.id,error:why||L('the browser could not pass the file on')});return{}}
 // Which file cannot be read (moved, changed, no permission)?
-async function blame(j,fs){for(var i=0;i<j.pieces.length;i++){var p=j.pieces[i],x=fs[p[0]];if(!x)return'the page no longer has the file';
-try{await x.file.slice(p[1],p[1]+Math.min(p[2],4096)).arrayBuffer()}catch(e){return x.rel+' cannot be read; was it changed, moved or deleted?'}}
+async function blame(j,fs){for(var i=0;i<j.pieces.length;i++){var p=j.pieces[i],x=fs[p[0]];if(!x)return L('the page no longer has the file');
+try{await x.file.slice(p[1],p[1]+Math.min(p[2],4096)).arrayBuffer()}catch(e){return L('{0} cannot be read; was it changed, moved or deleted?',x.rel)}}
 return''}
 // Let go of files that nothing uses any more.
 function release(used,before){Object.keys(held).forEach(function(d){if(+d<=before&&used.indexOf(+d)<0)delete held[d]})}
@@ -300,57 +301,58 @@ if(ps.length)go({paths:ps}).catch(function(e){picked=ps.concat(picked);renderSen
 ds.forEach(function(o){register(o).then(function(d){return go({drop:d})}).catch(function(e){dropped.push(o);renderSend();toast(e.message)})})};
 $('clear').onclick=function(){api('POST','/api/jobs/clear').then(refresh)};
 
-function renderJobs(){var js=S.jobs||[],h='';if(!js.length)h='<div class="empty">Nothing sent yet.</div>';
+function renderJobs(){var js=S.jobs||[],h='';if(!js.length)h='<div class="empty">'+L('Nothing sent yet.')+'</div>';
 js.forEach(function(j){var done=j.sent+j.reused,pct=j.total?100*done/j.total:100,rate=j.bps/1e9;
 var avg=j.secs>0?j.sent*8/j.secs/1e9:0,st;
-if(j.state==='running')st=hb(done)+' of '+hb(j.total)+' · '+rate.toFixed(2)+' Gb/s · '+j.secs.toFixed(0)+' s';
-else if(j.state==='finalizing'){pct=100;st='all data sent; the receiver is checking and moving files… '+j.secs.toFixed(0)+' s'}
-else if(j.state==='done'){pct=100;st=j.sent?'done: '+hb(j.sent)+' in '+j.secs.toFixed(2)+' s · '+avg.toFixed(2)+' Gb/s average':'done: nothing needed sending ('+j.secs.toFixed(2)+' s)'}
-else st='failed after '+j.secs.toFixed(1)+' s';
-h+='<div class="job '+j.state+'"><div class="row"><b class="grow">'+esc(j.label)+'</b><span class="sub">to '+esc(j.to)+' · '+j.files+' file(s)'+(j.encrypt?' · encrypted':'')+'</span></div>'+
+if(j.state==='running')st=L('{0} of {1}',hb(done),hb(j.total))+' · '+rate.toFixed(2)+' Gb/s · '+L('{0} s',j.secs.toFixed(0));
+else if(j.state==='finalizing'){pct=100;st=L('all data sent; the receiver is checking and moving files… {0} s',j.secs.toFixed(0))}
+else if(j.state==='done'){pct=100;st=j.sent?L('done: {0} in {1} s · {2} Gb/s average',hb(j.sent),j.secs.toFixed(2),avg.toFixed(2)):L('done: nothing needed sending ({0} s)',j.secs.toFixed(2))}
+else st=L('failed after {0} s',j.secs.toFixed(1));
+h+='<div class="job '+j.state+'"><div class="row"><b class="grow">'+esc((/^\d+ items$/.test(j.label)?L('{0} items',parseInt(j.label)):j.label))+'</b><span class="sub">'+esc(L('to {0}',j.to))+' · '+files(j.files)+(j.encrypt?' · '+L('encrypted'):'')+'</span></div>'+
 '<div class="bar"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div><div class="sub">'+esc(st)+'</div>'+
-(j.message?'<pre class="msg'+(j.state==='failed'?' err':'')+'">'+esc(j.message)+'</pre>':'')+'</div>'});
+(j.message?'<pre class="msg'+(j.state==='failed'?' err':'')+'">'+esc(LM(j.message))+'</pre>':'')+'</div>'});
 $('jobs').innerHTML=h}
 
 function renderReceive(){var r=S.receive||{};$('ron').checked=!!r.on;$('rdot').classList.toggle('hide',!r.on);
-$('rstate').textContent=r.on?'Receiving':'Not receiving';$('rdir').textContent=r.dir||'';if(r.on)$('ropen').checked=!!r.open;
-$('raddr').textContent=r.on?(r.addrs&&r.addrs.length?'Listening on '+r.addrs.join(', '):'Waiting for the cable link (no address on it yet)'):'';
-$('rerr').textContent=r.error||'';
-var rc=r.recent||[];$('recent').innerHTML=rc.length?'<div class="log" style="max-height:none">'+rc.map(esc).join('\n')+'</div>':'<div class="empty">None yet.</div>';
-$('rlog').textContent=(r.log||[]).join('\n')}
+$('rstate').textContent=r.on?L('Receiving'):L('Not receiving');$('rdir').textContent=r.dir||'';if(r.on)$('ropen').checked=!!r.open;
+$('raddr').textContent=r.on?(r.addrs&&r.addrs.length?L('Listening on {0}',r.addrs.join(', ')):L('Waiting for the cable link (no address on it yet)')):'';
+$('rerr').textContent=LM(r.error||'');
+var rc=r.recent||[];$('recent').innerHTML=rc.length?'<div class="log" style="max-height:none">'+rc.map(function(l){return esc(LM(l))}).join('\n')+'</div>':'<div class="empty">'+L('None yet.')+'</div>';
+$('rlog').textContent=(r.log||[]).map(LM).join('\n')}
 $('ron').onchange=function(){api('POST','/api/receive',{on:$('ron').checked,open:$('ropen').checked}).then(refresh).catch(function(e){toast(e.message);refresh()})};
 $('ropen').onchange=function(){if(!$('ron').checked)return;api('POST','/api/receive',{on:true,open:$('ropen').checked}).then(refresh).catch(function(e){toast(e.message)})};
-$('rchange').onclick=function(){api('POST','/api/pick',{folder:true}).then(function(j){if(!j.paths.length)return;
+$('rchange').onclick=function(){api('POST','/api/pick',{folder:true,lang:document.documentElement.lang}).then(function(j){if(!j.paths.length)return;
 return api('POST','/api/receive',{on:!!(S.receive&&S.receive.on),dir:j.paths[0],open:$('ropen').checked}).then(refresh)}).catch(function(e){toast(e.message)})};
 
-function renderPair(){var p=S.pairing;$('pshown').classList.toggle('hide',!p);if(p){$('pcode').textContent=p.code;$('pstat').textContent=p.status}}
+function renderPair(){var p=S.pairing;$('pshown').classList.toggle('hide',!p);if(p){$('pcode').textContent=p.code;$('pstat').textContent=LM(p.status)}}
 $('pshow').onclick=function(){api('POST','/api/pair/show').then(refresh).catch(function(e){toast(e.message)})};
-$('penter').onclick=function(){var to=target();if(!to){toast('Select the machine that shows the code');return}
-$('presult').textContent='pairing…';api('POST','/api/pair/enter',{to:to,code:$('pin').value}).then(function(j){$('presult').textContent='Paired with '+j.name+' (key '+j.key+')';$('pin').value='';refresh()}).catch(function(e){$('presult').textContent=e.message})};
+$('penter').onclick=function(){var to=target();if(!to){toast(L('Select the machine that shows the code'));return}
+$('presult').textContent=L('pairing…');api('POST','/api/pair/enter',{to:to,code:$('pin').value}).then(function(j){$('presult').textContent=L('Paired with {0} (key {1})',j.name,j.key);$('pin').value='';refresh()}).catch(function(e){$('presult').textContent=e.message})};
 
+var levels={ok:L('ok'),info:L('info'),warn:L('warn'),fail:L('fail')};
 function renderDoctor(){var d=S.doctor||{};$('drun').disabled=!!d.running||d.available===false;
-$('dstat').textContent=d.available===false?'Not available.':d.running?'Running checks…':(d.ago!=null?'Last run '+d.ago+' s ago':'');
-var h='';(d.checks||[]).forEach(function(c){if(c.level==='text'){if(c.text.trim())h+='<li class="text">'+esc(c.text)+'</li>'}else h+='<li><span class="lvl '+c.level+'">'+c.level+'</span><span>'+esc(c.text)+'</span></li>'});
+$('dstat').textContent=d.available===false?L('Not available.'):d.running?L('Running checks…'):(d.ago!=null?L('Last run {0} s ago',d.ago):'');
+var h='';(d.checks||[]).forEach(function(c){if(c.level==='text'){if(c.text.trim())h+='<li class="text">'+esc(LM(c.text))+'</li>'}else h+='<li><span class="lvl '+c.level+'">'+(levels[c.level]||c.level)+'</span><span>'+esc(LM(c.text))+'</span></li>'});
 $('dout').innerHTML=h}
 $('drun').onclick=function(){api('POST','/api/doctor').then(refresh).catch(function(e){toast(e.message)})};
 
 var speeds={};
 function renderShare(){var s=S.share||{},its=s.items||[];$('sdot').classList.toggle('hide',!s.on);$('son').classList.toggle('hide',!!s.on);$('soff').classList.toggle('hide',!s.on);$('sinfo').classList.toggle('hide',!s.on);
-var h=its.map(function(i){return'<li><span>'+esc(i.name)+(i.dropped?' <span class="'+(i.gone?'err':'sub')+'">'+(i.gone?'not shared any more: the window it was dropped on was closed. Drop it again.':files(i.files)+', '+hb(i.bytes))+'</span>':'')+'</span><button class="x" data-i="'+i.id+'" title="Stop sharing this">×</button></li>'}).join('');
+var h=its.map(function(i){return'<li><span>'+esc(i.name)+(i.dropped?' <span class="'+(i.gone?'err':'sub')+'">'+(i.gone?L('not shared any more: the window it was dropped on was closed. Drop it again.'):files(i.files)+', '+hb(i.bytes))+'</span>':'')+'</span><button class="x" data-i="'+i.id+'" title="'+L('Stop sharing this')+'">×</button></li>'}).join('');
 if(h!==renderShare.items){renderShare.items=h;$('sitems').innerHTML=h;$('sitems').querySelectorAll('.x').forEach(function(b){b.onclick=function(){share({remove:+b.dataset.i})}})}
-$('snone').textContent=its.length?'':'Nothing chosen: the folder '+(s.dir||'')+' is shared.';
+$('snone').textContent=its.length?'':L('Nothing chosen: the folder {0} is shared.',s.dir||'');
 $('sup').checked=!!s.uploads;$('swk').checked=!!s.with_key;if(document.activeElement!==$('sonex'))$('sonex').value=s.on_exist||'rename';
 $('sonex').disabled=!s.uploads;$('sdirrow').classList.toggle('hide',!s.uploads);$('sdir').textContent=s.dir||'';
 var act=s.active||[],rec=s.recent||[];$('sxfers').classList.toggle('hide',!s.on||!(act.length+rec.length));
 if(!s.on){speeds={};return}
-$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">No cable address yet; it appears here when the link comes up.</div>';
+$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">'+L('No cable address yet; it appears here when the link comes up.')+'</div>';
 $('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);
 var now=performance.now(),keep={};
 $('sact').innerHTML=act.map(function(x){var k=(x.upload?'u':'d')+x.peer+'/'+x.name,o=keep[k]=speeds[k]||[],l=o[o.length-1];
 if(l&&l[1]>x.done)o.length=0;o.push([now,x.done]);while(o.length>2&&now-o[1][0]>2000)o.shift();
 var dt=now-o[0][0],bps=dt>200?(x.done-o[0][1])*8000/dt:0,pct=x.total?100*x.done/x.total:100;
-return'<div class="job"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+(x.upload?'from ':'to ')+esc(x.peer)+'</span></div><div class="bar"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div><div class="sub">'+hb(x.done)+' of '+hb(x.total)+(bps?' · '+(bps/1e9).toFixed(2)+' Gb/s':'')+'</div></div>'}).join('')+
-rec.map(function(x){return'<div class="job '+(x.error?'failed':'done')+'"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+(x.upload?'from ':'to ')+esc(x.peer)+'</span></div><div class="sub'+(x.error?' err':'')+'">'+(x.error?'stopped after '+hb(x.bytes)+': '+esc(x.error):hb(x.bytes)+' in '+x.secs.toFixed(2)+' s · '+(x.secs>0?x.bytes*8/x.secs/1e9:0).toFixed(2)+' Gb/s average')+'</div></div>'}).join('');speeds=keep}
+return'<div class="job"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+esc(x.upload?L('from {0}',x.peer):L('to {0}',x.peer))+'</span></div><div class="bar"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div><div class="sub">'+L('{0} of {1}',hb(x.done),hb(x.total))+(bps?' · '+(bps/1e9).toFixed(2)+' Gb/s':'')+'</div></div>'}).join('')+
+rec.map(function(x){return'<div class="job '+(x.error?'failed':'done')+'"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+esc(x.upload?L('from {0}',x.peer):L('to {0}',x.peer))+'</span></div><div class="sub'+(x.error?' err':'')+'">'+esc(x.error?L('stopped after {0}: {1}',hb(x.bytes),LM(x.error)):L('{0} in {1} s · {2} Gb/s average',hb(x.bytes),x.secs.toFixed(2),(x.secs>0?x.bytes*8/x.secs/1e9:0).toFixed(2)))+'</div></div>'}).join('');speeds=keep}
 function share(q){$('serr').textContent='';return api('POST','/api/share',q).catch(function(e){$('serr').textContent=e.message}).then(refresh)}
 $('son').onclick=function(){share({on:true})};
 $('soff').onclick=function(){share({on:false})};
@@ -362,13 +364,13 @@ function pickShare(folder){choose(folder).then(function(ps){if(ps.length)share({
 $('sfiles').onclick=function(){pickShare(false)};$('sfolder').onclick=function(){pickShare(true)};
 dropzone($('sdrop'),function(o){register(o).then(function(d){return share({drop:d})}).catch(function(e){toast(e.message)})});
 
-$('quit').onclick=function(){if(!confirm('Stop cablecopy? Receiving and sharing stop too.'))return;api('POST','/api/quit').then(function(){document.body.innerHTML='<p style="padding:24px">cablecopy has stopped. You can close this tab.</p>'})};
+$('quit').onclick=function(){if(!confirm(L('Stop cablecopy? Receiving and sharing stop too.')))return;api('POST','/api/quit').then(function(){document.body.innerHTML='<p style="padding:24px">'+L('cablecopy has stopped. You can close this tab.')+'</p>'})};
 
 function render(){$('me').textContent=S.host+' · '+S.os+' · v'+S.version;
-$('mine').innerHTML=esc(S.host)+'<br>key '+esc(S.key)+'<br>paired with: '+((S.paired||[]).map(function(p){return esc(p.name)}).join(', ')||'nobody yet');
+$('mine').innerHTML=esc(S.host)+'<br>'+esc(L('key {0}',S.key))+'<br>'+esc(L('paired with: {0}',(S.paired||[]).map(function(p){return p.name}).join(L(', '))||L('nobody yet')));
 renderPeers();renderSend();renderJobs();renderReceive();renderPair();renderDoctor();renderShare()}
 var failing=0;
-function refresh(){var before=newest();return api('GET','/api/state?page='+PAGE).then(function(j){S=j;failing=0;release(j.drops||[],before);render()}).catch(function(){if(++failing==3)toast('Lost the connection to cablecopy')})}
+function refresh(){var before=newest();return api('GET','/api/state?page='+PAGE).then(function(j){S=j;failing=0;release(j.drops||[],before);render()}).catch(function(){if(++failing==3)toast(L('Lost the connection to cablecopy'))})}
 refresh();setInterval(refresh,700);
 })();
 </script>

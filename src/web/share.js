@@ -4,7 +4,7 @@ var B = JSON.parse(document.getElementById('boot').textContent);
 var $ = function (id) { return document.getElementById(id); };
 var ls = B.ls, sel = new Set(), filter = '', seen = null;
 // No key over a direct cable: links are plain addresses then.
-var KEYQ = B.key ? '?k=' + encodeURIComponent(B.key) : '', KEYNOTE = B.key ? ' (it includes the access key)' : '';
+var KEYQ = B.key ? '?k=' + encodeURIComponent(B.key) : '', KEYNOTE = B.key ? L(' (it includes the access key)') : '';
 var sort = { key: 'name', desc: false };
 try { var ss = JSON.parse(localStorage.getItem('cablecopy.sort')); if (ss && ss.key) sort = ss; } catch (e) {}
 
@@ -37,6 +37,7 @@ function hb(n) {
   do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
   return (n < 10 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : n.toFixed(0)) + ' ' + u[i];
 }
+function files(n) { return n === 1 ? L('{0} file', n) : L('{0} files', n); }
 function rate(bps) { // bytes per second -> Gb/s or Mb/s
   var b = bps * 8;
   return b >= 1e9 ? (b / 1e9).toFixed(b >= 1e10 ? 1 : 2) + ' Gb/s' : (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' Mb/s';
@@ -44,23 +45,23 @@ function rate(bps) { // bytes per second -> Gb/s or Mb/s
 function eta(s) {
   if (!isFinite(s) || s < 0) return '';
   s = Math.ceil(s);
-  if (s < 60) return s + ' s left';
-  if (s < 3600) return Math.floor(s / 60) + ' min ' + (s % 60) + ' s left';
-  return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min left';
+  if (s < 60) return L('{0} s left', s);
+  if (s < 3600) return L('{0} min {1} s left', Math.floor(s / 60), s % 60);
+  return L('{0} h {1} min left', Math.floor(s / 3600), Math.floor(s % 3600 / 60));
 }
-var fmtFull = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'medium' });
-var fmtTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
-var fmtDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-var fmtDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+var fmtFull = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'full', timeStyle: 'medium' });
+var fmtTime = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit' });
+var fmtDay = new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric' });
+var fmtDate = new Intl.DateTimeFormat(LOCALE, { year: 'numeric', month: 'short', day: 'numeric' });
 function when(secs) {
   if (!secs) return '–';
   var d = new Date(secs * 1000), now = new Date(), diff = (now - d) / 1000;
-  if (diff < 45 && diff > -60) return 'just now';
-  if (diff < 3600 && diff > 0) return Math.round(diff / 60) + ' min ago';
+  if (diff < 45 && diff > -60) return L('just now');
+  if (diff < 3600 && diff > 0) return L('{0} min ago', Math.round(diff / 60));
   var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (d >= today) return 'Today ' + fmtTime.format(d);
-  if (d >= new Date(today - 864e5)) return 'Yesterday ' + fmtTime.format(d);
-  if (d.getFullYear() === now.getFullYear()) return fmtDay.format(d) + ', ' + fmtTime.format(d);
+  if (d >= today) return L('Today {0}', fmtTime.format(d));
+  if (d >= new Date(today - 864e5)) return L('Yesterday {0}', fmtTime.format(d));
+  if (d.getFullYear() === now.getFullYear()) return L('{0}, {1}', fmtDay.format(d), fmtTime.format(d));
   return fmtDate.format(d);
 }
 function nb(s) { return s.replace(/ /g, '\u00a0'); } // keep "Today 02:51" on one line
@@ -101,7 +102,7 @@ function fade(c) {
   c.classList.toggle('fr', max > 1 && c.scrollLeft < max - 1);
 }
 function copy(text, what) {
-  function done() { toast(what || 'Copied'); }
+  function done() { toast(what || L('Copied')); }
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(text).then(done, fallback);
   } else fallback();
@@ -110,7 +111,7 @@ function copy(text, what) {
     ta.value = text; document.body.appendChild(ta); ta.select();
     var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
     ta.remove();
-    if (ok) done(); else window.prompt('Copy this:', text);
+    if (ok) done(); else window.prompt(L('Copy this:'), text);
   }
 }
 
@@ -125,28 +126,28 @@ function showLink(l) {
   var c = $('link');
   if (!l || l.kind === 'unknown') { c.hidden = true; return; }
   var cls = 'chip', txt, extra = '';
-  if (l.kind === 'usb4') { cls += ' ok'; txt = 'Connected over the USB4 cable'; }
-  else if (l.kind === 'cable') { cls += ' ok'; txt = 'Connected over a direct cable'; }
-  else if (l.kind === 'loopback') { txt = 'This computer (loopback)'; }
-  else if (l.kind === 'wifi') { cls += ' warn'; txt = 'Over Wi-Fi, not the cable: transfers will be slow'; }
-  else { cls += ' warn'; txt = 'Not over the USB4 cable'; }
+  if (l.kind === 'usb4') { cls += ' ok'; txt = L('Connected over the USB4 cable'); }
+  else if (l.kind === 'cable') { cls += ' ok'; txt = L('Connected over a direct cable'); }
+  else if (l.kind === 'loopback') { txt = L('This computer (loopback)'); }
+  else if (l.kind === 'wifi') { cls += ' warn'; txt = L('Over Wi-Fi, not the cable: transfers will be slow'); }
+  else { cls += ' warn'; txt = L('Not over the USB4 cable'); }
   // The interface name (bridge0, Ethernet 3, ...) means little to the
   // other computer: it goes in the tooltip.
-  if (l.iface && l.kind !== 'loopback') extra = 'Interface ' + l.iface + (l.desc && l.desc !== l.iface ? ' (' + l.desc + ')' : '') + (l.ip ? ', ' + l.ip : '') + ' on ' + B.host;
+  if (l.iface && l.kind !== 'loopback') extra = L('Interface {0} on {1}', l.iface + (l.desc && l.desc !== l.iface ? ' (' + l.desc + ')' : '') + (l.ip ? ', ' + l.ip : ''), B.host);
   c.className = cls; c.hidden = false; c.textContent = '';
   if (extra) c.title = extra; else c.removeAttribute('title');
   c.appendChild(el('span', { cls: 'dot' }));
   c.appendChild(el('span', { text: txt }));
   if (l.gbps) {
     c.appendChild(el('span', { text: '·' }));
-    c.appendChild(el('b', { text: 'last ' + l.gbps.toFixed(l.gbps >= 10 ? 1 : 2) + ' Gb/s', title: 'Speed of the last large transfer with this browser' }));
+    c.appendChild(el('b', { text: L('last {0} Gb/s', l.gbps.toFixed(l.gbps >= 10 ? 1 : 2)), title: L('Speed of the last large transfer with this browser') }));
   }
 }
 
 /* ---------- breadcrumbs ---------- */
 function crumbs() {
   var nav = $('crumbs'); nav.textContent = '';
-  var parts = [{ name: 'All shares', path: [], home: true }];
+  var parts = [{ name: L('All shares'), path: [], home: true }];
   for (var i = 0; i < ls.path.length; i++) parts.push({ name: ls.path[i], path: ls.path.slice(0, i + 1), home: false });
   parts.forEach(function (p, i) {
     if (i) nav.appendChild(icon('right', 'sep'));
@@ -156,8 +157,8 @@ function crumbs() {
       : el('a', { href: pageUrl(p.path), cls: p.home ? 'home' : '', 'data-path': JSON.stringify(p.path) }, kids);
     nav.appendChild(a);
   });
-  var t = ls.path.length ? ls.path[ls.path.length - 1] : 'shared files';
-  document.title = t + ' · cablecopy on ' + B.host;
+  var t = ls.path.length ? ls.path[ls.path.length - 1] : L('shared files');
+  document.title = L('{0} · cablecopy on {1}', t, B.host);
 }
 
 /* ---------- file list ---------- */
@@ -181,7 +182,7 @@ function row(it) {
   var k = kindOf(it), v = !it.d && VIEW[ext(it.n)];
   var tr = el('tr', { 'data-name': it.n, cls: sel.has(it.n) ? 'sel' : '' });
   if (seen && !seen.has(it.n)) tr.classList.add('new');
-  var cb = el('input', { type: 'checkbox', 'aria-label': 'Select ' + it.n });
+  var cb = el('input', { type: 'checkbox', 'aria-label': L('Select {0}', it.n) });
   cb.checked = sel.has(it.n);
   cb.addEventListener('change', function () { toggle(it.n, cb.checked); });
   tr.appendChild(el('td', { cls: 'c-sel' }, [cb]));
@@ -190,11 +191,11 @@ function row(it) {
   if (v === 'image' && it.s <= THUMB_MAX && it.s > 0) {
     var img = el('img', { cls: 'thumb', src: itemUrl('v', it.n), loading: 'lazy', decoding: 'async', alt: '' });
     img.addEventListener('error', function () { img.replaceWith(el('span', { cls: 'ic image' }, [icon('image')])); });
-    lead = el('button', { type: 'button', cls: 'thumb', 'aria-label': 'Preview ' + it.n, tabindex: '-1', onclick: function () { preview(it.n); } }, [img]);
+    lead = el('button', { type: 'button', cls: 'thumb', 'aria-label': L('Preview {0}', it.n), tabindex: '-1', onclick: function () { preview(it.n); } }, [img]);
     lead.style.padding = '0'; lead.style.overflow = 'hidden';
     img.style.width = '100%'; img.style.height = '100%'; img.style.objectFit = 'cover';
   } else if (v && v !== 'pdf') {
-    lead = el('button', { type: 'button', cls: 'ic ' + k, 'aria-label': 'Preview ' + it.n, tabindex: '-1', onclick: function () { preview(it.n); } }, [icon(ICON[k])]);
+    lead = el('button', { type: 'button', cls: 'ic ' + k, 'aria-label': L('Preview {0}', it.n), tabindex: '-1', onclick: function () { preview(it.n); } }, [icon(ICON[k])]);
   } else {
     lead = el('span', { cls: 'ic ' + k }, [icon(ICON[k])]);
   }
@@ -202,27 +203,27 @@ function row(it) {
   var a = it.d
     ? el('a', { cls: 'n', href: pageUrl(ls.path.concat([it.n])), 'data-dir': it.n, text: it.n })
     : el('a', { cls: 'n', href: itemUrl('f', it.n), download: it.n, text: it.n });
-  var sub = it.d ? el('span', { cls: 'sub', text: it.f + (it.f === 1 ? ' file' : ' files') }) : null;
-  var meta = el('span', { cls: 'meta', text: [size].concat(it.d ? [it.f + (it.f === 1 ? ' file' : ' files')] : [], [when(it.m)]).map(nb).join(' · ') });
+  var sub = it.d ? el('span', { cls: 'sub', text: files(it.f) }) : null;
+  var meta = el('span', { cls: 'meta', text: [size].concat(it.d ? [files(it.f)] : [], [when(it.m)]).map(nb).join(' · ') });
   tr.appendChild(el('td', { cls: 'c-name' }, [el('div', { cls: 'nm' }, [lead, el('div', { cls: 'tx' }, [a, sub, meta])])]));
-  tr.appendChild(el('td', { cls: 'c-size', text: size, title: it.s.toLocaleString() + ' bytes' }));
+  tr.appendChild(el('td', { cls: 'c-size', text: size, title: L('{0} bytes', it.s.toLocaleString()) }));
   tr.appendChild(el('td', { cls: 'c-date', text: when(it.m), title: fmtFull.format(new Date(it.m * 1000)) }));
 
   var acts = el('div', { cls: 'acts' });
-  if (v === 'pdf') acts.appendChild(el('a', { cls: 'btn icon', href: itemUrl('v', it.n), target: '_blank', rel: 'noopener', title: 'Open in a new tab', 'aria-label': 'Open ' + it.n + ' in a new tab' }, [icon('ext')]));
-  else if (v) acts.appendChild(el('button', { type: 'button', cls: 'btn icon', title: 'Preview', 'aria-label': 'Preview ' + it.n, onclick: function () { preview(it.n); } }, [icon('eye')]));
-  if (!it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: 'Copy download link', 'aria-label': 'Copy download link for ' + it.n, onclick: function () {
-    copy(location.origin + itemUrl('f', it.n) + KEYQ, 'Link copied' + KEYNOTE);
+  if (v === 'pdf') acts.appendChild(el('a', { cls: 'btn icon', href: itemUrl('v', it.n), target: '_blank', rel: 'noopener', title: L('Open in a new tab'), 'aria-label': L('Open {0} in a new tab', it.n) }, [icon('ext')]));
+  else if (v) acts.appendChild(el('button', { type: 'button', cls: 'btn icon', title: L('Preview'), 'aria-label': L('Preview {0}', it.n), onclick: function () { preview(it.n); } }, [icon('eye')]));
+  if (!it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: L('Copy download link'), 'aria-label': L('Copy download link for {0}', it.n), onclick: function () {
+    copy(location.origin + itemUrl('f', it.n) + KEYQ, L('Link copied') + KEYNOTE);
   } }, [icon('link')]));
-  if (it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: 'Download without a .zip', 'aria-label': 'Download ' + it.n + ' without a .zip', onclick: function () { rawOpen(ls.path.concat([it.n])); } }, [icon('folder')]));
+  if (it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: L('Download without a .zip'), 'aria-label': L('Download {0} without a .zip', it.n), onclick: function () { rawOpen(ls.path.concat([it.n])); } }, [icon('folder')]));
   acts.appendChild(it.d
-    ? el('a', { cls: 'btn icon', href: zipUrl(it.n), title: 'Download as .zip', 'aria-label': 'Download ' + it.n + ' as .zip', onclick: function () { zipToast(it.n, it); } }, [icon('download')])
-    : el('a', { cls: 'btn icon', href: itemUrl('f', it.n), download: it.n, title: 'Download', 'aria-label': 'Download ' + it.n }, [icon('download')]));
+    ? el('a', { cls: 'btn icon', href: zipUrl(it.n), title: L('Download as .zip'), 'aria-label': L('Download {0} as .zip', it.n), onclick: function () { zipToast(it.n, it); } }, [icon('download')])
+    : el('a', { cls: 'btn icon', href: itemUrl('f', it.n), download: it.n, title: L('Download'), 'aria-label': L('Download {0}', it.n) }, [icon('download')]));
   tr.appendChild(el('td', { cls: 'c-act' }, [acts]));
   return tr;
 }
 function zipUrl(name) { return ls.path.length ? itemUrl('z', name) : '/z/' + encodeURIComponent(name); }
-function zipToast(name, it) { toast('Zipping ' + name + ' (' + hb(it.s) + ') — the browser shows the progress'); }
+function zipToast(name, it) { toast(L('Zipping {0} ({1}) — the browser shows the progress', name, hb(it.s))); }
 
 function render() {
   var tb = $('rows'), focusName = null, ae = document.activeElement;
@@ -232,7 +233,7 @@ function render() {
   var frag = document.createDocumentFragment();
   view.forEach(function (it) { frag.appendChild(row(it)); });
   if (!view.length) {
-    frag.appendChild(el('tr', { cls: 'empty' }, [el('td', { colspan: '5', text: filter ? 'Nothing here matches “' + filter + '”.' : (ls.path.length ? 'This folder is empty.' : 'Nothing is shared yet.') })]));
+    frag.appendChild(el('tr', { cls: 'empty' }, [el('td', { colspan: '5', text: filter ? L('Nothing here matches “{0}”.', filter) : (ls.path.length ? L('This folder is empty.') : L('Nothing is shared yet.')) })]));
   }
   tb.textContent = ''; tb.appendChild(frag);
   if (focusName) {
@@ -250,18 +251,18 @@ function render() {
   ls.items.forEach(function (i) { tot += i.s; nf += i.f; part = part || i.p; });
   var nd = ls.items.filter(function (i) { return i.d; }).length;
   var s = [];
-  if (nd) s.push(nd + (nd === 1 ? ' folder' : ' folders'));
-  s.push((ls.items.length - nd) + (ls.items.length - nd === 1 ? ' file' : ' files') + ' here');
-  if (nd) s.push(nf + ' files in all');
+  if (nd) s.push(nd === 1 ? L('{0} folder', nd) : L('{0} folders', nd));
+  s.push(L('{0} here', files(ls.items.length - nd)));
+  if (nd) s.push(L('{0} files in all', nf));
   s.push((part ? '≥ ' : '') + hb(tot));
-  if (filter) s.unshift(view.length + ' shown');
+  if (filter) s.unshift(L('{0} shown', view.length));
   $('summary').textContent = s.join(' · ');
   var all = $('all');
   all.hidden = $('ways').hidden = !ls.items.length;
   $('wayhow').textContent = RAWHOW;
   $('waycmd').textContent = rawCmd(ls.path);
   all.href = ls.path.length ? '/z/' + enc(ls.path) : '/all.zip';
-  all.title = 'Everything here as one .zip (' + (part ? '≥ ' : '') + hb(tot) + ')';
+  all.title = L('Everything here as one .zip ({0})', (part ? '≥ ' : '') + hb(tot));
   selUpdate();
   showLink(ls.link);
   upDest();
@@ -282,7 +283,7 @@ function selUpdate() {
   $('selbar').hidden = !n;
   document.body.classList.toggle('has-sel', !!n);
   if (n) document.body.style.setProperty('--selh', $('selbar').offsetHeight + 'px');
-  $('selinfo').textContent = n + ' selected · ' + (part ? '≥ ' : '') + hb(bytes);
+  $('selinfo').textContent = L('{0} selected', n) + ' · ' + (part ? '≥ ' : '') + hb(bytes);
   var sa = $('selall'), vis = view.length && view.every(function (i) { return sel.has(i.n); });
   sa.checked = !!vis; sa.indeterminate = !vis && view.some(function (i) { return sel.has(i.n); });
 }
@@ -299,11 +300,11 @@ var zipFrame = null;
 $('selzip').addEventListener('click', function () {
   if (!sel.size) return;
   if (!zipFrame) {
-    zipFrame = el('iframe', { name: 'zipframe', title: 'Download', hidden: true, 'aria-hidden': 'true' });
+    zipFrame = el('iframe', { name: 'zipframe', title: L('Download'), hidden: true, 'aria-hidden': 'true' });
     zipFrame.addEventListener('load', function () {
       var t = '';
-      try { var d = zipFrame.contentDocument; t = d && d.body ? d.body.textContent.trim() : ''; } catch (e) { t = 'The download failed.'; }
-      if (t) toast('Could not make the .zip: ' + t, true);
+      try { var d = zipFrame.contentDocument; t = d && d.body ? d.body.textContent.trim() : ''; } catch (e) { t = L('The download failed.'); }
+      if (t) toast(L('Could not make the .zip: {0}', LM(t)), true);
     });
     document.body.appendChild(zipFrame);
   }
@@ -311,7 +312,7 @@ $('selzip').addEventListener('click', function () {
   ls.path.forEach(function (p) { var i = el('input', { type: 'hidden', name: 'b' }); i.value = p; f.appendChild(i); });
   sel.forEach(function (n) { var i = el('input', { type: 'hidden', name: 'n' }); i.value = n; f.appendChild(i); });
   document.body.appendChild(f); f.submit(); f.remove();
-  toast('Zipping ' + sel.size + (sel.size === 1 ? ' item' : ' items') + ' — the browser shows the download');
+  toast(sel.size === 1 ? L('Zipping {0} item — the browser shows the download', sel.size) : L('Zipping {0} items — the browser shows the download', sel.size));
 });
 
 /* ---------- folders without a .zip ---------- */
@@ -327,20 +328,20 @@ function rawCmd(path) {
   return OS === 'windows' ? PS.replace('{ORIGIN}', location.origin).replace('{PATH}', p).split('{KEY}').join(KEYQ)
     : "curl -f '" + location.origin + (p ? '/t' + p : '/all.tar') + KEYQ + "' | tar -xf -";
 }
-var RAWHOW = 'Open ' + (OS === 'windows' ? 'PowerShell' : 'a terminal') + ' in the folder to save to, and run it.';
+var RAWHOW = OS === 'windows' ? L('Open PowerShell in the folder to save to, and run it.') : L('Open a terminal in the folder to save to, and run it.');
 function rawOpen(path) {
-  $('rawt').textContent = 'Download ' + path[path.length - 1] + ' without a .zip';
+  $('rawt').textContent = L('Download {0} without a .zip', path[path.length - 1]);
   $('rawhow').textContent = RAWHOW;
   $('rawcmd').textContent = rawCmd(path);
-  $('rawagain').textContent = OS === 'windows' ? 'If it is interrupted, run it again: it skips the files it has finished.' : 'If it is interrupted, run it again: it starts from the beginning.';
+  $('rawagain').textContent = OS === 'windows' ? L('If it is interrupted, run it again: it skips the files it has finished.') : L('If it is interrupted, run it again: it starts from the beginning.');
   $('rawkey').hidden = !B.key;
   var go = $('rawgo'), my = ++rawRun;
-  go.disabled = true; go.lastElementChild.textContent = 'Counting files…';
+  go.disabled = true; go.lastElementChild.textContent = L('Counting files…');
   raw.showModal();
   rawFiles(path).then(function (l) {
     if (my !== rawRun) return;
     rawList = l; go.disabled = !l.length;
-    go.lastElementChild.textContent = 'Download ' + l.length + (l.length === 1 ? ' file' : ' files') + ' (' + hb(l.reduce(function (n, f) { return n + f.s; }, 0)) + ')';
+    go.lastElementChild.textContent = L('Download {0} ({1})', files(l.length), hb(l.reduce(function (n, f) { return n + f.s; }, 0)));
   }).catch(function (e) { if (my === rawRun) go.lastElementChild.textContent = e.message; });
 }
 function rawFiles(path) {
@@ -352,8 +353,8 @@ function rawFiles(path) {
 // One click per file. Browsers drop downloads that are started too quickly.
 function oneByOne(list) {
   if (!list.length) return;
-  if (list.length > 100 && !confirm('Start ' + list.length + ' separate downloads? The command or the .zip is easier for this many files.')) return;
-  toast('Starting ' + list.length + (list.length === 1 ? ' download' : ' downloads') + '. Keep this page open until they have all started.');
+  if (list.length > 100 && !confirm(L('Start {0} separate downloads? The command or the .zip is easier for this many files.', list.length))) return;
+  toast(list.length === 1 ? L('Starting {0} download. Keep this page open until they have all started.', 1) : L('Starting {0} downloads. Keep this page open until they have all started.', list.length));
   var i = 0;
   (function next() {
     var f = list[i++];
@@ -362,12 +363,12 @@ function oneByOne(list) {
     if (i < list.length) setTimeout(next, 400);
   })();
 }
-$('waycopy').addEventListener('click', function () { copy($('waycmd').textContent, 'Command copied' + KEYNOTE); });
+$('waycopy').addEventListener('click', function () { copy($('waycmd').textContent, L('Command copied') + KEYNOTE); });
 $('wayfiles').addEventListener('click', function () {
   rawFiles(ls.path).then(oneByOne).catch(function (e) { toast(e.message, true); });
 });
 $('rawx').addEventListener('click', function () { raw.close(); });
-$('rawcopy').addEventListener('click', function () { copy($('rawcmd').textContent, 'Command copied'); });
+$('rawcopy').addEventListener('click', function () { copy($('rawcmd').textContent, L('Command copied')); });
 $('rawgo').addEventListener('click', function () { raw.close(); oneByOne(rawList); });
 $('selraw').addEventListener('click', function () {
   Promise.all(ls.items.filter(function (i) { return sel.has(i.n); }).map(function (i) {
@@ -412,7 +413,7 @@ $('rows').addEventListener('keydown', function (e) {
 });
 
 /* ---------- navigation and live updates ---------- */
-var loading = 0, GONE = 'That folder is gone.';
+var loading = 0, GONE = L('That folder is gone.');
 function fetchLs(path) {
   var url = '/api/ls' + (path.length ? '/' + enc(path) : '');
   return fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
@@ -486,11 +487,11 @@ function showPv(list) {
   else if (t === 'video') body.appendChild(el('video', { src: src, controls: true, autoplay: true, playsinline: true }));
   else if (t === 'audio') body.appendChild(el('audio', { src: src, controls: true, autoplay: true }));
   else if (t === 'text') {
-    var pre = el('pre', { text: 'Loading…' }); body.appendChild(pre);
+    var pre = el('pre', { text: L('Loading…') }); body.appendChild(pre);
     var LIM = 512 << 10;
     fetch(src, { headers: it.s > LIM ? { Range: 'bytes=0-' + (LIM - 1) } : {} }).then(function (r) { return r.text(); })
-      .then(function (s) { pre.textContent = s + (it.s > LIM ? '\n\n… (first ' + hb(LIM) + ' of ' + hb(it.s) + ' shown; download for the rest)' : ''); })
-      .catch(function () { pre.textContent = 'Could not load the preview.'; });
+      .then(function (s) { pre.textContent = s + (it.s > LIM ? '\n\n' + L('… (first {0} of {1} shown; download for the rest)', hb(LIM), hb(it.s)) : ''); })
+      .catch(function () { pre.textContent = L('Could not load the preview.'); });
   }
 }
 function step(d) { var l = previewable(); if (l.length < 2) return; pvIdx = (pvIdx + d + l.length) % l.length; showPv(l); }
@@ -515,7 +516,7 @@ $('qrbtn').addEventListener('click', function () {
 });
 $('qrx').addEventListener('click', function () { qrd.close(); });
 qrd.addEventListener('click', function (e) { if (e.target === qrd) qrd.close(); });
-$('qrcopy').addEventListener('click', function () { copy($('qrurl').textContent, 'Address copied' + KEYNOTE); });
+$('qrcopy').addEventListener('click', function () { copy($('qrurl').textContent, L('Address copied') + KEYNOTE); });
 
 /* ---------- uploads ---------- */
 var CHUNK = 64 << 20, MAXC = 3, ups = [], active = 0, uid = 0;
@@ -530,13 +531,13 @@ function upDest() {
   $('up').hidden = !ls.upload; // can change on the other computer
   if (!ls.upload) return;
   var here = ls.up != null;
-  $('updest').textContent = 'Saved on ' + B.host + ' in ' + upDir() + (here || !ls.path.length ? '' : ' (not in this folder)') + '. ' + (
-    ls.upload.onExist === 'overwrite' ? 'Files with the same name are replaced.' :
-    ls.upload.onExist === 'skip' ? 'Identical files are left alone; others get a “ (1)” name.' :
-    'Nothing is replaced: a file or folder that is already there gets a “ (1)” name.');
+  $('updest').textContent = (here || !ls.path.length ? L('Saved on {0} in {1}.', B.host, upDir()) : L('Saved on {0} in {1} (not in this folder).', B.host, upDir())) + L.sp + (
+    ls.upload.onExist === 'overwrite' ? L('Files with the same name are replaced.') :
+    ls.upload.onExist === 'skip' ? L('Identical files are left alone; others get a “ (1)” name.') :
+    L('Nothing is replaced: a file or folder that is already there gets a “ (1)” name.'));
   var name = ls.up ? ls.up.split('/').pop() : '';
-  $('uph').textContent = 'Send files to ' + B.host + (name ? ' · ' + name : '');
-  $('dropov').querySelector('b').textContent = 'Drop to send to ' + (name ? name + ' on ' : '') + B.host;
+  $('uph').textContent = L('Send files to {0}', B.host + (name ? ' · ' + name : ''));
+  $('dropov').querySelector('b').textContent = name ? L('Drop to send to {0} on {1}', name, B.host) : L('Drop to send to {0}', B.host);
 }
 {
   var drop = $('drop'), pf = $('pf'), pd = $('pd');
@@ -610,7 +611,7 @@ function upRow(u) {
   u.barEl = el('div', { cls: 'bar' }, [el('div')]);
   u.aEl = el('span', { cls: 'a' });
   li.appendChild(u.stEl);
-  li.appendChild(el('span', { cls: 'n', text: u.rel, title: u.into ? 'To ' + u.into + '/' + u.rel : null }));
+  li.appendChild(el('span', { cls: 'n', text: u.rel, title: u.into ? L('To {0}', u.into + '/' + u.rel) : null }));
   li.appendChild(u.aEl);
   li.appendChild(u.barEl);
   li.appendChild(u.dEl);
@@ -623,19 +624,19 @@ function paint(u, li) {
   var st = { queued: 'upload', uploading: 'retry', done: 'check', error: 'warn', canceled: 'x' }[u.state];
   u.stEl.textContent = ''; u.stEl.appendChild(icon(st, u.state === 'uploading' ? 'spin' : ''));
   var size = u.file.size, d;
-  if (u.state === 'queued') d = hb(size) + ' · waiting' + (u.sent ? ' (will resume at ' + hb(u.sent) + ')' : '');
-  else if (u.state === 'uploading') d = hb(u.sent) + ' of ' + hb(size) + (u.speed ? ' · ' + rate(u.speed) + ' · ' + eta((size - u.sent) / u.speed) : '') + (u.retrying ? ' · ' + u.retrying : '');
+  if (u.state === 'queued') d = hb(size) + ' · ' + (u.sent ? L('waiting (will resume at {0})', hb(u.sent)) : L('waiting'));
+  else if (u.state === 'uploading') d = L('{0} of {1}', hb(u.sent), hb(size)) + (u.speed ? ' · ' + rate(u.speed) + ' · ' + eta((size - u.sent) / u.speed) : '') + (u.retrying ? ' · ' + u.retrying : '');
   else if (u.state === 'done') d = u.note;
   else if (u.state === 'error') d = u.err;
-  else d = 'Canceled';
+  else d = L('Canceled');
   u.dEl.textContent = d;
   u.barEl.hidden = !(u.state === 'uploading' || u.state === 'queued' && u.sent);
   u.barEl.firstChild.style.width = (size ? 100 * u.sent / size : 100) + '%';
   u.aEl.textContent = '';
   if (u.state === 'queued' || u.state === 'uploading')
-    u.aEl.appendChild(el('button', { type: 'button', cls: 'btn icon', title: 'Cancel', 'aria-label': 'Cancel ' + u.rel, onclick: function () { cancel(u); } }, [icon('x')]));
+    u.aEl.appendChild(el('button', { type: 'button', cls: 'btn icon', title: L('Cancel'), 'aria-label': L('Cancel {0}', u.rel), onclick: function () { cancel(u); } }, [icon('x')]));
   if (u.state === 'error' || u.state === 'canceled')
-    u.aEl.appendChild(el('button', { type: 'button', cls: 'btn icon', title: u.id ? 'Retry (resumes)' : 'Retry', 'aria-label': 'Retry ' + u.rel, onclick: function () { retry(u); } }, [icon('retry')]));
+    u.aEl.appendChild(el('button', { type: 'button', cls: 'btn icon', title: u.id ? L('Retry (resumes)') : L('Retry'), 'aria-label': L('Retry {0}', u.rel), onclick: function () { retry(u); } }, [icon('retry')]));
 }
 function cancel(u) {
   if (u.state === 'uploading') { u.canceled = true; if (u.xhr) u.xhr.abort(); }
@@ -650,8 +651,8 @@ function pump() {
     (u.id ? chunked(u) : single(u)).then(function (u) { return function (j) {
       u.state = 'done'; u.sent = u.file.size;
       u.renamed = !!j.renamed;
-      u.note = j.unchanged ? 'Already there, identical: left as it was' :
-        j.renamed ? 'Saved as ' + j.saved + ' (the name was taken)' :
+      u.note = j.unchanged ? L('Already there, identical: left as it was') :
+        j.renamed ? L('Saved as {0} (the name was taken)', j.saved) :
         doneNote(u);
     }; }(u), function (u) { return function (e) {
       if (u.canceled) { u.state = 'canceled'; } else { u.state = 'error'; u.err = e.message || String(e); }
@@ -665,10 +666,10 @@ function pump() {
 // resumed upload starts where the last try stopped).
 function doneNote(u) {
   var size = u.file.size, moved = size - (u.s0 || 0), t = (performance.now() - u.t0) / 1000;
-  if (!u.s0) return 'Sent ' + hb(size) + ' in ' + secs(u) + (size > (8 << 20) ? ' · ' + rate(moved / t) : '');
-  return 'Sent the last ' + hb(moved) + ' of ' + hb(size) + ' in ' + secs(u) + ' (resumed)' + (moved > (8 << 20) ? ' · ' + rate(moved / t) : '');
+  if (!u.s0) return L('Sent {0} in {1}', hb(size), secs(u)) + (size > (8 << 20) ? ' · ' + rate(moved / t) : '');
+  return L('Sent the last {0} of {1} in {2} (resumed)', hb(moved), hb(size), secs(u)) + (moved > (8 << 20) ? ' · ' + rate(moved / t) : '');
 }
-function secs(u) { var s = (performance.now() - u.t0) / 1000; return s < 1 ? s.toFixed(2) + ' s' : s.toFixed(1) + ' s'; }
+function secs(u) { var s = (performance.now() - u.t0) / 1000; return L('{0} s', s.toFixed(s < 1 ? 2 : 1)); }
 function qs(u, extra) {
   return 'path=' + encodeURIComponent(u.rel) + '&batch=' + u.batch + (u.into ? '&into=' + encodeURIComponent(u.into) : '') +
     (u.file.lastModified ? '&mtime=' + u.file.lastModified : '') + (extra || '');
@@ -682,10 +683,10 @@ function put(u, url, body, headers, base) {
     x.onload = function () {
       var j = {}; try { j = JSON.parse(x.responseText); } catch (e) {}
       if (x.status === 201 || x.status === 200 || x.status === 409) res({ status: x.status, j: j });
-      else { var er = new Error((x.responseText || 'HTTP ' + x.status).trim()); er.fatal = x.status < 500 || x.status === 507; rej(er); }
+      else { var er = new Error(LM((x.responseText || 'HTTP ' + x.status).trim())); er.fatal = x.status < 500 || x.status === 507; rej(er); }
     };
-    x.onerror = function () { rej(new Error('Connection lost')); };
-    x.onabort = function () { rej(new Error('Canceled')); };
+    x.onerror = function () { rej(new Error(L('Connection lost'))); };
+    x.onabort = function () { rej(new Error(L('Canceled'))); };
     x.send(body);
   });
 }
@@ -707,7 +708,7 @@ function chunked(u) {
     return fetch('/api/upload?' + qs(u, '&id=' + u.id), { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : { have: 0 }; }).then(function (j) { return j.have || 0; });
   }
   function from(a) {
-    if (u.canceled) return Promise.reject(new Error('Canceled'));
+    if (u.canceled) return Promise.reject(new Error(L('Canceled')));
     var b = Math.min(size, a + CHUNK) - 1;
     return put(u, '/upload?' + qs(u, '&id=' + u.id), u.file.slice(a, b + 1), { 'Content-Range': 'bytes ' + a + '-' + b + '/' + size }, a)
       .then(function (r) {
@@ -717,8 +718,8 @@ function chunked(u) {
       }, function (e) {
         if (u.canceled || e.fatal || ++tries > 6) throw e;
         var wait = Math.min(30, Math.pow(2, tries)) * 1000;
-        u.retrying = 'connection lost, retrying in ' + wait / 1000 + ' s'; paint(u);
-        return new Promise(function (r) { setTimeout(r, wait); }).then(status).then(function (have) { u.retrying = 'resuming'; return from(have); });
+        u.retrying = L('connection lost, retrying in {0} s', wait / 1000); paint(u);
+        return new Promise(function (r) { setTimeout(r, wait); }).then(status).then(function (have) { u.retrying = L('resuming'); return from(have); });
       });
   }
   return (u.sent ? status() : Promise.resolve(0)).then(function (have) { u.s0 = have; u.sent = have; return from(have); });
@@ -730,14 +731,13 @@ function totals() {
   var box = $('uptotal');
   if (!live.length) {
     var cnt = function (st) { return ups.filter(function (u) { return u.state === st; }).length; };
-    var files = function (n) { return n + (n === 1 ? ' file' : ' files'); };
     var ok = cnt('done'), bad = cnt('error'), gone = cnt('canceled'), parts = [];
     box.hidden = !ups.length;
     $('upfill').style.width = ok ? '100%' : '0';
-    if (ok) parts.push('Done: ' + files(ok) + ' sent');
-    if (gone) parts.push((ok ? 'canceled: ' : 'Canceled · ') + files(gone));
-    if (bad) parts.push((ok || gone ? '' : 'Failed: ') + files(bad) + (ok || gone ? ' failed' : '') + ' (retry below)');
-    $('upstat').textContent = parts.join(ok ? ', ' : ' · ');
+    if (ok) parts.push(L('Done: {0} sent', files(ok)));
+    if (gone) parts.push(ok ? L('canceled: {0}', files(gone)) : L('Canceled') + ' · ' + files(gone));
+    if (bad) parts.push(ok || gone ? L('{0} failed (retry below)', files(bad)) : L('Failed: {0} (retry below)', files(bad)));
+    $('upstat').textContent = parts.join(ok ? L(', ') : ' · ');
     return;
   }
   var total = 0, sent = 0, sp = 0;
@@ -746,8 +746,8 @@ function totals() {
   box.hidden = false;
   $('upfill').style.width = (total ? 100 * sent / total : 0) + '%';
   var queued = live.filter(function (u) { return u.state === 'queued'; }).length;
-  $('upstat').textContent = hb(sent) + ' of ' + hb(total) + (sp ? ' · ' + rate(sp) + ' · ' + eta((total - sent) / sp) : '') +
-    ' · ' + (live.length - queued) + ' sending' + (queued ? ', ' + queued + ' waiting' : '');
+  $('upstat').textContent = L('{0} of {1}', hb(sent), hb(total)) + (sp ? ' · ' + rate(sp) + ' · ' + eta((total - sent) / sp) : '') +
+    ' · ' + (queued ? L('{0} sending, {1} waiting', live.length - queued, queued) : L('{0} sending', live.length));
 }
 var rsTimer = 0;
 function refreshSoon() { clearTimeout(rsTimer); rsTimer = setTimeout(poll, 600); }
@@ -767,10 +767,10 @@ if (B.apps && B.apps.length) {
   var box = $('apps');
   var pick = function (a) {
     $('runbox').hidden = false;
-    $('runlbl').textContent = 'Then, ' + (a.name.indexOf('windows') >= 0 ? 'in PowerShell' : 'in a terminal') + ', start it (it opens in the browser):';
+    $('runlbl').textContent = a.name.indexOf('windows') >= 0 ? L('Then, in PowerShell, start it (it opens in the browser):') : L('Then, in a terminal, start it (it opens in the browser):');
     $('runcmd').textContent = a.run; $('runcmd').scrollLeft = 0; fade($('runcmd'));
-    $('runnote').textContent = a.name.indexOf('windows') >= 0 ? 'Or double-click it in Downloads. Windows may ask to allow it on private networks: allow it.' :
-      a.name.indexOf('darwin') >= 0 ? 'xattr -c clears the download quarantine so macOS lets it run.' : '';
+    $('runnote').textContent = a.name.indexOf('windows') >= 0 ? L('Or double-click it in Downloads. Windows may ask to allow it on private networks: allow it.') :
+      a.name.indexOf('darwin') >= 0 ? L('xattr -c clears the download quarantine so macOS lets it run.') : '';
     box.querySelectorAll('.app').forEach(function (x) { x.classList.toggle('rec', x.getAttribute('data-n') === a.name); });
   };
   B.apps.forEach(function (a) {
@@ -778,22 +778,21 @@ if (B.apps && B.apps.length) {
     var card = el('a', { cls: 'app', href: '/get/' + encodeURIComponent(a.name), download: a.name, 'data-n': a.name, onclick: function () { pick(a); } }, [
       el('span', { cls: 'ic' }, [icon(ic)]),
       el('span', { cls: 'tx' }, [
-        el('b', { text: a.label }),
+        el('b', { text: LM(a.label) }),
         el('span', { cls: 'l2', title: a.name + ' · ' + hb(a.size) }, [el('span', { cls: 'fn', text: a.name }), el('span', { cls: 'sz', text: '· ' + hb(a.size) })])])
     ]);
-    if (a === rec) card.appendChild(el('span', { cls: 'badge', text: 'This computer' }));
+    if (a === rec) card.appendChild(el('span', { cls: 'badge', text: L('This computer') }));
     box.appendChild(card);
   });
   if (rec) { pick(rec); box.insertBefore(box.querySelector('[data-n="' + CSS.escape(rec.name) + '"]'), box.firstChild); }
   else if (os) {
     var osName = os === 'windows' ? 'Windows' : os === 'darwin' ? 'macOS' : 'Linux';
     $('getnote').hidden = false;
-    $('getnote').textContent = 'None of these runs on this computer (' + osName + '): the other computer only has its own build. Get the ' +
-      osName + ' build from github.com/peepeetee/cablecopy/releases.';
+    $('getnote').textContent = L('None of these runs on this computer ({0}): the other computer only has its own build. Get the {0} build from github.com/peepeetee/cablecopy/releases.', osName);
   }
   $('runcmd').addEventListener('scroll', function () { fade(this); }, { passive: true });
   window.addEventListener('resize', function () { fade($('runcmd')); });
-  $('runcopy').addEventListener('click', function () { copy($('runcmd').textContent, 'Command copied'); });
+  $('runcopy').addEventListener('click', function () { copy($('runcmd').textContent, L('Command copied')); });
 }
 
 crumbs();

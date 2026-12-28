@@ -418,6 +418,9 @@ struct PairReq {
 struct PickReq {
     #[serde(default)]
     folder: bool,
+    /// The language the page is shown in.
+    #[serde(default)]
+    lang: String,
 }
 
 /// Changes to "Share via browser"; what is left out stays as it is.
@@ -932,7 +935,7 @@ impl App {
 
     /// POST /api/pick: one OS file dialog at a time, closed after
     /// `pick_timeout` or when the page that asked goes away.
-    fn pick(&self, folder: bool, client: &TcpStream) -> (u16, Value) {
+    fn pick(&self, folder: bool, zh: bool, client: &TcpStream) -> (u16, Value) {
         if self.picking.swap(true, Ordering::SeqCst) {
             return (409, json!({"error": "a file dialog is already open"}));
         }
@@ -944,7 +947,7 @@ impl App {
         }
         let _done = Done(&self.picking);
         let cmds = if self.cfg.pick_cmd.is_empty() {
-            dialog_cmds(folder)
+            dialog_cmds(folder, zh)
         } else {
             vec![self.cfg.pick_cmd.clone()]
         };
@@ -1296,7 +1299,8 @@ impl App {
             return respond(&mut w, 403, "text/plain", b"forbidden");
         }
         if req.method == "GET" && req.path == "/" {
-            return respond(&mut w, 200, "text/html; charset=utf-8", PAGE.as_bytes());
+            let page = PAGE.replace("{{LANG}}", &web::lang_js());
+            return respond(&mut w, 200, "text/html; charset=utf-8", page.as_bytes());
         }
         if !req.path.starts_with("/api/") {
             return respond(&mut w, 404, "text/plain", b"not found");
@@ -1341,7 +1345,7 @@ impl App {
                 .and_then(|q| self.pair_enter(&q.to, &q.code)),
             ("POST", "/api/pick") => match read_json_body::<PickReq>(&req, &mut r) {
                 Ok(q) => {
-                    let (code, v) = self.pick(q.folder, &w);
+                    let (code, v) = self.pick(q.folder, q.lang == "zh-Hant", &w);
                     return respond_json(&mut w, code, &v);
                 }
                 Err(e) => Err(e),
@@ -1437,21 +1441,27 @@ fn parse_paths(out: &str) -> Vec<String> {
 }
 
 /// File dialog commands to try in order (the next one only if the previous
-/// cannot be started).
-fn dialog_cmds(folder: bool) -> Vec<Vec<String>> {
+/// cannot be started). `zh`: the title in Traditional Chinese.
+fn dialog_cmds(folder: bool, zh: bool) -> Vec<Vec<String>> {
+    let title = match (folder, zh) {
+        (true, false) => "Choose folders to send",
+        (false, false) => "Choose files to send",
+        (true, true) => "選擇資料夾",
+        (false, true) => "選擇檔案",
+    };
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
     if cfg!(target_os = "macos") {
         let script = if folder {
-            "set fs to choose folder with prompt \"Choose folders to send\" with multiple selections allowed"
+            "set fs to choose folder with prompt \"TITLE\" with multiple selections allowed"
         } else {
-            "set fs to choose file with prompt \"Choose files to send\" with multiple selections allowed"
+            "set fs to choose file with prompt \"TITLE\" with multiple selections allowed"
         };
         vec![v(&[
             "osascript",
             "-e",
             "activate",
             "-e",
-            script,
+            &script.replace("TITLE", title),
             "-e",
             "set out to \"\"",
             "-e",
@@ -1469,14 +1479,14 @@ fn dialog_cmds(folder: bool) -> Vec<Vec<String>> {
              [Console]::OutputEncoding=[Text.Encoding]::UTF8;\
              $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};\
              $d=New-Object System.Windows.Forms.FolderBrowserDialog;\
-             $d.Description='Choose a folder to send';\
+             $d.Description='TITLE';\
              if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}"
         } else {
             "Add-Type -AssemblyName System.Windows.Forms;\
              [Console]::OutputEncoding=[Text.Encoding]::UTF8;\
              $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};\
              $d=New-Object System.Windows.Forms.OpenFileDialog;\
-             $d.Multiselect=$true;$d.Title='Choose files to send';\
+             $d.Multiselect=$true;$d.Title='TITLE';\
              if($d.ShowDialog($o) -eq 'OK'){$d.FileNames}"
         };
         vec![v(&[
@@ -1485,7 +1495,7 @@ fn dialog_cmds(folder: bool) -> Vec<Vec<String>> {
             "-STA",
             "-NonInteractive",
             "-Command",
-            ps,
+            &ps.replace("TITLE", title),
         ])]
     } else if folder {
         vec![
@@ -1844,6 +1854,7 @@ mod tests {
         let (c, body) = http(t.port, "GET", "/", &[], b"");
         assert_eq!(c, 200);
         assert!(body.contains("<title>cablecopy</title>"));
+        assert!(!body.contains("{{"), "a placeholder is left");
         assert!(
             !body.contains(t.app.token()),
             "the page must not carry the token"

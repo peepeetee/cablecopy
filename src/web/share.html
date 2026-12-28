@@ -14,7 +14,7 @@
   <div class="wrap top-in">
     <div class="who">
       <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-bolt"/></svg><span>cablecopy</span></div>
-      <h1><span class="muted">Files on</span> {{HOST}}</h1>
+      <h1><span class="muted">Files on</span> <span translate="no">{{HOST}}</span></h1>
       <p id="link" class="chip" role="status" hidden></p>
     </div>
     <button id="qrbtn" class="btn" type="button" aria-haspopup="dialog">
@@ -162,6 +162,6 @@
 
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <script id="boot" type="application/json">{{BOOT}}</script>
-<script>{{JS}}</script>
+<script>{{LANG}}{{JS}}</script>
 </body>
 </html>

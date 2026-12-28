@@ -12,7 +12,7 @@
 <main class="keycard card">
   <div class="brand"><svg class="logo" aria-hidden="true"><use href="#i-bolt"/></svg><span>cablecopy</span></div>
   <h1>Files on {{HOST}}</h1>
-  <p class="muted">To open this page, type the access key shown {{PLACE}}.</p>
+  <p class="muted" data-m>To open this page, type the access key shown {{PLACE}}.</p>
   {{MSG}}
   <form method="get" action="/" class="keyform">
     <label for="k" class="sr-only">Access key</label>
@@ -20,8 +20,9 @@
       maxlength="24" placeholder="{{SAMPLE}}" inputmode="{{MODE}}" required{{INVALID}}>
     <button class="btn primary big" type="submit">Open</button>
   </form>
-  <p class="hint">{{HINT}} This browser
+  <p class="hint"><span>{{HINT}}</span> This browser
     remembers it until it is closed or cablecopy restarts.</p>
 </main>
+<script>{{LANG}}</script>
 </body>
 </html>

@@ -1,7 +1,8 @@
 #!/bin/bash
-# Tests `cablecopy web --dhcp` between simulated computers: network
-# namespaces joined by a virtual cable. Linux, as root; needs iproute2,
-# dnsmasq, udhcpc and curl. Usage: scripts/test-dhcp.sh path/to/cablecopy
+# Tests cablecopy between simulated computers: network namespaces joined by
+# virtual cables, one or two at a time, with and without --dhcp. Linux, as
+# root; needs iproute2, dnsmasq, udhcpc, avahi-daemon and curl.
+# Usage: scripts/test-cables.sh path/to/cablecopy [test...]
 set -u
 BIN=$(realpath "${1:?path to cablecopy}")
 T=$(mktemp -d)
@@ -28,24 +29,25 @@ pc() { # name: a computer
 on() { # name command...: run something on it, with its own /run and home
     local n=$1 d="$T/$1"
     shift
-    ip netns exec "$P-$n" env HOME="$d" CABLECOPY_CONFIG_DIR="$d/cfg" \
-        sh -c 'mount --bind "$1" /run; shift; exec "$@"' sh "$d/run" "$@"
+    ip netns exec "$P-$n" env HOME="$d" CABLECOPY_CONFIG_DIR="$d/cfg" unshare -u \
+        sh -c 'mount --bind "$1" /run; hostname "$2"; shift 2; exec "$@"' sh "$d/run" "$n" "$@"
 }
-cable() { # a b: join two computers; the port is called cable0 on both
-    ip link add cable0 netns "$P-$1" type veth peer name cable0 netns "$P-$2"
-    ip -n "$P-$1" link set cable0 up
+cable() { # a b [port on a]: join two computers; ports are called cable0
+    ip link add "${3:-cable0}" netns "$P-$1" type veth peer name cable0 netns "$P-$2"
+    ip -n "$P-$1" link set "${3:-cable0}" up
     ip -n "$P-$2" link set cable0 up
 }
+self() { ip -n "$P-$1" addr add "$2/16" dev "${3:-cable0}"; } # name address [port]: as without DHCP
 share() { # name [options]: start sharing
     local n=$1
     shift
     mkdir -p "$T/$n/files"
     echo hello >"$T/$n/files/a.txt"
-    on "$n" "$BIN" web "$T/$n/files" --no-upload "${@:---dhcp}" --dhcp-port cable0 \
+    on "$n" "$BIN" web "$T/$n/files" --no-upload "${@:---dhcp}" ${port---dhcp-port cable0} \
         </dev/null >"$T/$n/log" 2>&1 &
 }
 ask() { # name: the system's DHCP client
-    on "$1" udhcpc -f -i cable0 -s "$T/udhcpc" -t 30 -T 1 </dev/null >"$T/$1/udhcpc.log" 2>&1 &
+    on "$1" udhcpc -f -i cable0 -x "hostname:$1" -s "$T/udhcpc" -t 30 -T 1 </dev/null >"$T/$1/udhcpc.log" 2>&1 &
 }
 router() { # name: a real DHCP server
     ip -n "$P-$1" addr add 10.9.0.1/24 dev cable0
@@ -53,7 +55,7 @@ router() { # name: a real DHCP server
         --dhcp-leasefile="$T/$1/leases" --dhcp-authoritative -x "$T/$1/dnsmasq.pid" \
         >"$T/$1/dnsmasq.log" 2>&1 &
 }
-addrs() { ip -n "$P-$1" -4 -o addr show dev cable0 | awk '{print $4}' | xargs; }
+addrs() { ip -n "$P-$1" -4 -o addr show dev "${2:-cable0}" | awk '{print $4}' | xargs; }
 until_ok() { # seconds command...
     local end=$((SECONDS + $1))
     shift
@@ -79,7 +81,8 @@ t_plain() {
     pc a1; pc b1; cable a1 b1; share a1; ask b1
     said a1 'the other computer is connected as 192.168.67.2' 15 || fail "no lease"
     until_ok 3 grep -q 'ip=192.168.67.2 mask=30 router=none dns=none lease=120' "$T/b1/udhcpc.log" || fail "lease: $(cat "$T/b1/udhcpc.log")"
-    grep -q '^      http://192.168.67.1$' "$T/a1/log" || fail "address not shown"
+    said a1 '^      http://192.168.67.1$' 5 || fail "address not shown"
+    grep -q 'On the other computer (Ethernet: b1), open' "$T/a1/log" || fail "name not shown"
     until_ok 5 on b1 curl -fsS --max-time 2 http://192.168.67.1/ || fail "page"
     [ "$(on b1 curl -s http://192.168.67.1/f/files/a.txt)" = hello ] || fail "file"
     # The other computer sees the cable for what it is, too.
@@ -127,7 +130,7 @@ t_clash() {
     ip -n $P-a5 link add home0 type veth peer name home1; ip -n $P-a5 link set home1 up; ip -n $P-a5 link set home0 up
     ip -n $P-a5 addr add 192.168.67.20/24 dev home0
     share a5; ask b5
-    said a5 'this computer is 172.16.67.1 .*(192.168.67.1 clashes' 10 || fail "$(cat "$T/a5/log")"
+    said a5 'this computer is 172.16.67.1 .*(192.168.67.1 is in use' 10 || fail "$(cat "$T/a5/log")"
     said a5 'connected as 172.16.67.2' 10 || fail "no lease"
     until_ok 5 on b5 curl -fsS --max-time 2 http://172.16.67.1/ || fail "page"
     kill $(pids a5 web); until_ok 4 clean a5 || fail "address left"
@@ -173,7 +176,88 @@ t_unplug() {
     said a8 'is connected as' 15 || fail "no lease after plugging in again"
 }
 
-[ $# -gt 1 ] && tests="${*:2}" || tests="plain crash router_there router_later clash both switch unplug"
+# A computer with two cables, whose addresses do not say which one they are on.
+two() { # hub left right
+    pc $1; pc $2; pc $3; cable $1 $2 cable1; cable $1 $3 cable2
+    self $1 169.254.1.1 cable1; self $1 169.254.2.1 cable2
+    self $2 169.254.10.10; self $3 169.254.20.20
+}
+no6() { local n; for n; do ip netns exec "$P-$n" sh -c '[ ! -d /proc/sys/net/ipv6 ] || echo 1 >/proc/sys/net/ipv6/conf/all/disable_ipv6'; done; }
+receive() { on "$1" "$BIN" serve --open --dir "$T/$1/in" </dev/null >"$T/$1/serve.log" 2>&1 & }
+two_transfers() { # hub left right
+    local h=$1 l=$2 r=$3
+    receive $l; receive $r
+    port= share $h --port 46704
+    until_ok 8 on $l curl -fsS --max-time 2 http://169.254.1.1/ || fail "page on the first cable"
+    until_ok 8 on $r curl -fsS --max-time 2 http://169.254.2.1/ || fail "page on the second cable"
+    on $h curl -s --max-time 2 -o /dev/null http://169.254.2.1/ || fail "own page"
+    on $h "$BIN" peers --wait 2.5 >"$T/$h/peers"
+    grep -q "^$l .* via cable1 " "$T/$h/peers" && grep -q "^$r .* via cable2 " "$T/$h/peers" || fail "peers: $(cat "$T/$h/peers")"
+    # Typed addresses, on either cable.
+    echo left >"$T/$h/l.txt"; echo right >"$T/$h/r.txt"
+    on $h "$BIN" send "$T/$h/l.txt" --to 169.254.10.10 >"$T/$h/send" 2>&1 || fail "send left: $(cat "$T/$h/send")"
+    on $h "$BIN" send "$T/$h/r.txt" --to 169.254.20.20 >"$T/$h/send" 2>&1 || fail "send right: $(cat "$T/$h/send")"
+    [ "$(cat "$T/$l/in/l.txt")" = left ] && [ "$(cat "$T/$r/in/r.txt")" = right ] || fail "files"
+    # Both at once.
+    head -c 200M /dev/zero >"$T/$h/big"
+    on $h "$BIN" send "$T/$h/big" --to 169.254.10.10 >/dev/null 2>&1 & local s=$!
+    on $h "$BIN" send "$T/$h/big" --to 169.254.20.20 >"$T/$h/send" 2>&1 || fail "at once: $(cat "$T/$h/send")"
+    wait $s || fail "at once, left"
+    cmp "$T/$h/big" "$T/$l/in/big" && cmp "$T/$h/big" "$T/$r/in/big" || fail "at once: files differ"
+    # Not said which one: a script is told, a person is asked.
+    on $h "$BIN" send "$T/$h/l.txt" </dev/null >"$T/$h/send" 2>&1 && fail "sent to one of two"
+    grep -q $l "$T/$h/send" && grep -q $r "$T/$h/send" || fail "choice: $(cat "$T/$h/send")"
+    (sleep 5; echo 2; sleep 3) | on $h script -qec "'$BIN' send '$T/$h/l.txt'" /dev/null >"$T/$h/send" 2>&1
+    [ "$(cat "$T/$r/in/l.txt" 2>/dev/null)" = left ] || fail "asked: $(cat "$T/$h/send")"
+}
+t_two() { two h1 l1 r1; two_transfers h1 l1 r1; }
+t_two_ipv4() { two h2 l2 r2; no6 h2 l2 r2; two_transfers h2 l2 r2; }
+t_two_names() {
+    two h3 l3 r3
+    # The left one answers mDNS; the right one has no name to give.
+    printf '[server]\nenable-dbus=no\n[rlimits]\n' >"$T/avahi.conf"
+    on l3 avahi-daemon -f "$T/avahi.conf" --no-drop-root --no-rlimits --no-chroot >"$T/l3/avahi.log" 2>&1 &
+    sleep 3
+    # Any traffic shows an address.
+    on l3 curl -s --max-time 2 http://169.254.1.1:9/
+    on r3 curl -s --max-time 2 http://169.254.2.1:9/
+    port= share h3 --port 46704
+    said h3 '^    Ethernet (cable1): l3$' 8 || fail "$(cat "$T/h3/log")"
+    said h3 '^    Ethernet (cable2): 169.254.20.20$' 1 || fail "$(cat "$T/h3/log")"
+    on h3 "$BIN" interfaces | grep -q 'connected: l3 (169.254.10.10' || fail "interfaces: $(on h3 "$BIN" interfaces)"
+}
+t_two_dhcp() {
+    pc h4; pc l4; pc r4; cable h4 l4 cable1; cable h4 r4 cable2
+    port='--dhcp-port cable1 --dhcp-port cable2' share h4; ask l4; ask r4
+    said h4 'connected as 192.168.67.2 on "cable1" (l4)' 15 || fail "left: $(cat "$T/h4/log")"
+    said h4 'connected as 172.16.67.2 on "cable2" (r4)' 15 || fail "right: $(cat "$T/h4/log")"
+    until_ok 8 on l4 curl -fsS --max-time 2 http://192.168.67.1/ || fail "page left"
+    until_ok 8 on r4 curl -fsS --max-time 2 http://172.16.67.1/ || fail "page right"
+    said h4 '^    Ethernet (cable2): r4$' 5 || fail "$(cat "$T/h4/log")"
+    # One cable out: the other one is not disturbed.
+    ip -n $P-l4 link set cable0 down
+    until_ok 6 [ -z "$(addrs h4 cable1)" ] || true
+    sleep 3; [ -z "$(addrs h4 cable1)" ] || fail "address left on the unplugged cable"
+    [ "$(addrs h4 cable2)" = 172.16.67.1/30 ] || fail "the other cable: $(addrs h4 cable2)"
+    ip -n $P-l4 link set cable0 up
+    until_ok 12 sh -c "ip -n $P-h4 addr show dev cable1 | grep -q 192.168.67.1/30" || fail "not the same address again"
+    kill -9 $(pids h4 web)
+    sleep 4; [ -z "$(addrs h4 cable1)$(addrs h4 cable2)" ] || fail "addresses left"
+}
+t_two_hosts_first() {
+    # Both others give out addresses already, the same ones. The one with
+    # two cables takes over.
+    pc h5; pc l5; pc r5; cable h5 l5 cable1; cable h5 r5 cable2
+    share l5; share r5
+    said l5 'this computer is 192.168.67.1' 10 && said r5 'this computer is 192.168.67.1' 10 || fail start
+    port='--dhcp-port cable1 --dhcp-port cable2' share h5; ask l5; ask r5
+    said h5 'this computer is 192.168.67.1 on "cable1"' 15 || fail "$(cat "$T/h5/log")"
+    said h5 'this computer is 172.16.67.1 on "cable2"' 15 || fail "$(cat "$T/h5/log")"
+    said l5 'gave this one 192.168.67.2' 30 || fail "left: $(cat "$T/l5/log")"
+    said r5 'gave this one 172.16.67.2' 30 || fail "right: $(cat "$T/r5/log")"
+}
+
+[ $# -gt 1 ] && tests="${*:2}" || tests="plain crash router_there router_later clash both switch unplug two two_ipv4 two_names two_dhcp two_hosts_first"
 bad=0
 for t in $tests; do (t_$t && echo "ok $t" || { echo "FAILED $t"; exit 1; }) >"$T/$t.out" 2>&1 & pids="${pids:-} $!"; done
 for p in $pids; do wait "$p" || bad=1; done

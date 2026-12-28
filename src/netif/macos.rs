@@ -2,14 +2,51 @@
 //! macOS: hardware port names from `networksetup`, link state and bridge
 //! members from `ifconfig` (IFF_RUNNING is always set on macOS).
 
-use super::unix::run;
+use super::unix::{parse_mac, run};
 use super::Iface;
+use crate::neighbors::Entry;
 use std::collections::HashMap;
 use std::io;
 use std::net::Ipv4Addr;
 use std::process::Command;
 
 pub use super::unix::{index_to_name, name_to_index};
+
+/// Other computers this one talked to.
+pub fn neighbors() -> io::Result<Vec<Entry>> {
+    let mut v = parse_arp(&run("/usr/sbin/arp", &["-an"])?);
+    v.extend(parse_ndp(&run("/usr/sbin/ndp", &["-an"])?));
+    Ok(v)
+}
+
+/// "? (169.254.1.2) at 2:0:0:0:0:5 on bridge0 [bridge]"
+fn parse_arp(s: &str) -> Vec<Entry> {
+    s.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let after = |w: &str| f.iter().position(|x| *x == w).and_then(|i| f.get(i + 1));
+            Some(Entry {
+                ip: f.get(1)?.trim_matches(['(', ')']).parse().ok()?,
+                mac: parse_mac(after("at")?)?,
+                ifindex: name_to_index(after("on")?)?,
+            })
+        })
+        .collect()
+}
+
+/// "fe80::1%bridge0  2:0:0:0:0:5  bridge0 23h59m58s  S  R"
+fn parse_ndp(s: &str) -> Vec<Entry> {
+    s.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            Some(Entry {
+                ip: f.first()?.split('%').next()?.parse().ok()?,
+                mac: parse_mac(f.get(1)?)?,
+                ifindex: name_to_index(f.get(2)?)?,
+            })
+        })
+        .collect()
+}
 
 pub fn list_raw() -> io::Result<Vec<Iface>> {
     let mut ifs = super::unix::getifaddrs_list()?;
@@ -149,6 +186,26 @@ fn parse_routes(s: &str) -> Vec<(Ipv4Addr, u8, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbor_tables() {
+        let lo = name_to_index("lo0").unwrap();
+        let v = parse_arp(
+            "? (169.254.1.2) at 2:0:0:aa:0:5 on lo0 [ethernet]\n\
+             pc.lan (169.254.1.3) at (incomplete) on lo0 [ethernet]\n",
+        );
+        let mac = [2, 0, 0, 0xaa, 0, 5];
+        let ip = "169.254.1.2".parse().unwrap();
+        let ifindex = lo;
+        assert_eq!(v, [Entry { ifindex, ip, mac }]);
+        let v = parse_ndp(
+            "Neighbor                        Linklayer Address  Netif Expire    St Flgs Prbs\n\
+             fe80::1%lo0                     2:0:0:aa:0:5       lo0   23h59m58s S  R\n\
+             fe80::2%lo0                     (incomplete)       lo0   expired   N\n",
+        );
+        let ip = "fe80::1".parse().unwrap();
+        assert_eq!(v, [Entry { ifindex, ip, mac }]);
+    }
 
     const HW: &str = "\nHardware Port: Ethernet Adapter (en4)\nDevice: en4\nEthernet Address: 02:00:00:aa:00:03\n\n\
 Hardware Port: Thunderbolt Bridge\nDevice: bridge0\nEthernet Address: 02:00:00:aa:00:02\n\n\

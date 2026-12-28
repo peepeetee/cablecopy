@@ -25,7 +25,13 @@ use linux as platform;
 #[cfg(unix)]
 mod unix;
 
-pub use platform::{add_addr4, index_to_name, list_raw, name_to_index, remove_addr4, routes4};
+#[cfg(unix)]
+pub use self::unix::{name_of, ping_all};
+#[cfg(windows)]
+pub use self::windows::{name_of, ping_all};
+pub use platform::{
+    add_addr4, index_to_name, list_raw, name_to_index, neighbors, remove_addr4, routes4,
+};
 
 /// Linux: why an interface is a Thunderbolt/USB4 network link, from its
 /// name and the names of its /sys/class/net/<if>/device/driver and
@@ -305,19 +311,32 @@ pub fn candidates() -> io::Result<Vec<Iface>> {
     Ok(v)
 }
 
+/// The cables between this computer and another one: [`candidates`] without
+/// those that are on a network.
+pub fn cables() -> Vec<Iface> {
+    let mut v = candidates().unwrap_or_default();
+    v.retain(is_cable);
+    v
+}
+
+pub fn is_cable(it: &Iface) -> bool {
+    it.kind != Kind::Other && on_cable(it) == Some(Ok(()))
+}
+
 /// Socket addresses to listen on for the given interfaces: every IPv4
-/// address and every IPv6 link-local address (with its scope id).
-pub fn listen_addrs(ifs: &[Iface], port: u16) -> Vec<SocketAddr> {
+/// address and every IPv6 link-local address (with its scope id), each with
+/// the index of its interface.
+pub fn listen_addrs(ifs: &[Iface], port: u16) -> Vec<(SocketAddr, u32)> {
     let mut out = Vec::new();
     for it in ifs {
         for a in &it.addrs {
-            match a.ip {
-                IpAddr::V4(v) => out.push(SocketAddr::new(IpAddr::V4(v), port)),
+            let at = match a.ip {
                 IpAddr::V6(v) if is_link_local6(&v) => {
-                    out.push(SocketAddr::V6(SocketAddrV6::new(v, port, 0, it.index)))
+                    SocketAddr::V6(SocketAddrV6::new(v, port, 0, it.index))
                 }
-                IpAddr::V6(v) => out.push(SocketAddr::new(IpAddr::V6(v), port)),
-            }
+                ip => SocketAddr::new(ip, port),
+            };
+            out.push((at, it.index));
         }
     }
     out
@@ -532,8 +551,9 @@ mod tests {
             },
         ];
         let got = listen_addrs(&[it], 46702);
-        assert_eq!(got[0].to_string(), "169.254.10.20:46702");
-        match got[1] {
+        assert_eq!(got[0].0.to_string(), "169.254.10.20:46702");
+        assert!(got.iter().all(|(_, i)| *i == 7));
+        match got[1].0 {
             SocketAddr::V6(v) => assert_eq!(v.scope_id(), 7),
             _ => panic!(),
         }

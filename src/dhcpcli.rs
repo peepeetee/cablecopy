@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 /// What the user asked for with `--dhcp`.
 pub struct Wish {
     pub address: Option<Ipv4Addr>,
-    pub port: Option<String>,
+    pub ports: Vec<String>,
 }
 
 #[derive(clap::Args)]
@@ -29,12 +29,16 @@ pub struct HelperArgs {
     #[arg(long)]
     address: Option<Ipv4Addr>,
     #[arg(long)]
-    port: Option<String>,
+    port: Vec<String>,
 }
 
 /// The elevated process.
 pub fn run_helper(a: HelperArgs) -> Result<()> {
-    let r = cabledhcp::run(a.parent, &a.token, a.address, a.port.as_deref(), |port| {
+    if cfg!(windows) {
+        // Of a run that was killed.
+        let _ = crate::setup::run_powershell(&close_script());
+    }
+    let r = cabledhcp::run(a.parent, &a.token, a.address, &a.port, |port| {
         if cfg!(windows) {
             let exe = std::env::current_exe().unwrap_or_default();
             let script = open_script(&exe.display().to_string(), port, a.address);
@@ -76,8 +80,7 @@ fn open_script(exe: &str, port: &str, chose: Option<Ipv4Addr>) -> String {
             ps_quote(port),
         )
     };
-    close_script()
-        + &rule("UDP", "67,68", "Any")
+    rule("UDP", "67,68", "Any")
         + &rule("UDP", &cabledhcp::CHECK_PORT.to_string(), &remote.join(","))
         + &rule("TCP", "Any", &remote.join(","))
 }
@@ -171,11 +174,12 @@ fn describe(s: &Status, wish: Option<Ipv4Addr>) -> String {
             "dhcp: no cable is plugged into a free network port yet; waiting".to_string()
         }
         Status::Host { ip, port } => {
+            // Taken by another cable or by a network.
             let usual = wish.unwrap_or(HOST_IPS[0]);
             let why = if *ip == usual {
                 String::new()
             } else {
-                format!(" ({usual} clashes with a network this computer uses)")
+                format!(" ({usual} is in use on this computer)")
             };
             format!(
                 "dhcp: this computer is {ip} on \"{port}\"{why}; the other one gets its address from here"
@@ -184,27 +188,40 @@ fn describe(s: &Status, wish: Option<Ipv4Addr>) -> String {
         Status::Client { ip, port } => format!(
             "dhcp: the other computer runs cablecopy web --dhcp too and gave this one {ip} on \"{port}\""
         ),
-        Status::Leased { ip } => format!("dhcp: the other computer is connected as {ip}"),
+        Status::Looking { ports } => format!("dhcp: looking at \"{}\"", ports.join("\", \"")),
+        Status::Leased { ip, port, name } => {
+            let name = name.as_ref().map_or(String::new(), |n| format!(" ({n})"));
+            format!("dhcp: the other computer is connected as {ip} on \"{port}\"{name}")
+        }
         Status::Network { port, why } => format!(
             "dhcp: \"{port}\" is not a cable between two computers: {why}. No addresses are given \
              out there. If that is wrong, unplug the cable and plug it in again"
         ),
-        Status::NoAddress => {
+        Status::NoAddress {
+            port,
+            chose: Some(ip),
+        } => format!("dhcp: not used on \"{port}\": {ip} clashes with a network this computer uses"),
+        Status::NoAddress { port, chose: None } => {
             let [a, b, c] = HOST_IPS;
             format!(
-                "dhcp: not used, because {a}, {b} and {c} all clash with networks this computer uses. \
+                "dhcp: not used on \"{port}\", because {a}, {b} and {c} all clash with networks this computer uses. \
                  The 169.254 address works without it (it can take a minute to appear); or choose an \
                  address with --dhcp=ADDRESS"
             )
         }
+        Status::PortFailed { port, why } => format!("dhcp: not used on \"{port}\": {why}"),
         Status::Failed { why } => format!("dhcp: stopped: {why}"),
     }
 }
 
 /// Start giving out addresses. Returns once it is clear how that went (or
 /// that there is no cable yet); later changes are logged. False: it is not
-/// running, and `web` goes on with 169.254 addresses.
-pub fn start(wish: Wish) -> Result<bool> {
+/// running, and `web` goes on with 169.254 addresses. `connected` hears of
+/// each computer that took an address: the port, the address, its name.
+pub fn start(
+    wish: Wish,
+    connected: impl Fn(&str, Ipv4Addr, Option<&str>) + Send + 'static,
+) -> Result<bool> {
     let ln = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let token: String = random_bytes::<16>()
         .iter()
@@ -220,7 +237,7 @@ pub fn start(wish: Wish) -> Result<bool> {
     if let Some(ip) = wish.address {
         args.extend(["--address".into(), ip.to_string()]);
     }
-    if let Some(p) = &wish.port {
+    for p in &wish.ports {
         args.extend(["--port".into(), p.clone()]);
     }
     launch(&args)?;
@@ -233,9 +250,14 @@ pub fn start(wish: Wish) -> Result<bool> {
         while r.read_line(&mut line).is_ok_and(|n| n > 0) {
             if let Ok(s) = serde_json::from_str::<Status>(&line) {
                 failed = matches!(s, Status::Failed { .. });
+                if let Status::Leased { ip, port, name } = &s {
+                    connected(port, *ip, name.as_deref());
+                }
                 // While `start` waits it does the talking.
                 if let Err(mpsc::SendError(s)) = tx.send(s) {
-                    logln(describe(&s, chose));
+                    if !matches!(s, Status::Looking { .. }) {
+                        logln(describe(&s, chose));
+                    }
                 }
             }
             line.clear();
@@ -248,21 +270,46 @@ pub fn start(wish: Wish) -> Result<bool> {
             );
         }
     });
+    // Ports that have not said how it went, and whether it went well on any.
+    let mut left: Vec<String> = Vec::new();
+    let mut works = false;
     // Looking for another DHCP server takes a few seconds.
     let until = Instant::now() + Duration::from_secs(40);
     loop {
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(s) => {
-                if let (Status::NoAddress, Some(ip)) = (&s, chose) {
+                if let Status::NoAddress {
+                    chose: Some(ip), ..
+                } = &s
+                {
                     bail!("{ip} clashes with a network this computer uses; choose another address");
                 }
                 let text = describe(&s, chose);
                 if let Status::Failed { .. } = s {
                     bail!("{text}");
                 }
+                if let Status::Looking { ports } = s {
+                    left.extend(ports);
+                    continue;
+                }
                 logln(text);
-                if !matches!(s, Status::Leased { .. }) {
-                    return Ok(!matches!(s, Status::NoAddress));
+                let port = match s {
+                    Status::NoLink => return Ok(true),
+                    Status::Host { port, .. } | Status::Client { port, .. } => {
+                        works = true;
+                        port
+                    }
+                    Status::NoAddress { port, .. } | Status::PortFailed { port, .. } => port,
+                    // It is looked at again when the cable is plugged in anew.
+                    Status::Network { port, .. } => {
+                        works = true;
+                        port
+                    }
+                    _ => continue,
+                };
+                left.retain(|p| *p != port);
+                if left.is_empty() {
+                    return Ok(works);
                 }
             }
             Err(_) => return Ok(true),
@@ -292,8 +339,9 @@ mod tests {
                 "{r}"
             );
         }
-        // Rules of an earlier run are replaced, not added to.
-        assert!(s.starts_with("Remove-NetFirewallRule -DisplayName 'cablecopy-dhcp'"));
+        // The rules of the first cable stay when a second one is added.
+        assert!(!s.contains("Remove-"));
+        assert!(close_script().starts_with("Remove-NetFirewallRule -DisplayName 'cablecopy-dhcp'"));
         let s = open_script("c.exe", "E", Some("192.168.5.2".parse().unwrap()));
         assert!(s.contains("'192.168.5.0/30'"));
     }
@@ -304,10 +352,10 @@ mod tests {
             ip: ip.parse().unwrap(),
             port: "Ethernet".into(),
         };
-        assert!(!describe(&at("192.168.67.1"), None).contains("clashes"));
-        assert!(describe(&at("10.67.67.1"), None).contains("192.168.67.1 clashes"));
+        assert!(!describe(&at("192.168.67.1"), None).contains("in use"));
+        assert!(describe(&at("10.67.67.1"), None).contains("192.168.67.1 is in use"));
         let own = "192.168.5.1".parse().ok();
-        assert!(!describe(&at("192.168.5.1"), own).contains("clashes"));
+        assert!(!describe(&at("192.168.5.1"), own).contains("in use"));
     }
 
     #[test]

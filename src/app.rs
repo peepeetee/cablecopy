@@ -114,6 +114,15 @@ impl Drop for Listeners {
     }
 }
 
+/// The same address on the same interface, whatever the port.
+fn same_place(a: &SocketAddr, b: &SocketAddr) -> bool {
+    let zone = |x: &SocketAddr| match x {
+        SocketAddr::V6(v) => v.scope_id(),
+        _ => 0,
+    };
+    a.ip() == b.ip() && zone(a) == zone(b)
+}
+
 type Handler = Arc<dyn Fn(TcpStream) + Send + Sync>;
 
 /// Listen on `bind`, or on the Thunderbolt addresses (re-scanned every 3 s
@@ -124,41 +133,40 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
     let addrs: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
     let start = {
         let (stop, addrs, handler) = (stop.clone(), addrs.clone(), handler.clone());
-        move |a: SocketAddr| -> io::Result<()> {
-            let ln = TcpListener::bind(a)?;
-            ln.set_nonblocking(true)?;
-            addrs.lock().unwrap().push(ln.local_addr()?);
-            let (stop, handler, addrs) = (stop.clone(), handler.clone(), addrs.clone());
-            std::thread::spawn(move || {
-                let me = ln.local_addr().ok();
-                while !stop.load(Ordering::SeqCst) {
-                    match ln.accept() {
-                        Ok((s, _)) => {
-                            // Accepted sockets inherit non-blocking on BSDs.
-                            let _ = s.set_nonblocking(false);
-                            let h = handler.clone();
-                            std::thread::spawn(move || h(s));
+        move |a: SocketAddr, ifindex: u32| -> io::Result<()> {
+            let lns = connect::listen(a, ifindex)?;
+            addrs.lock().unwrap().push(lns[0].local_addr()?);
+            for ln in lns {
+                ln.set_nonblocking(true)?;
+                let (stop, handler, addrs) = (stop.clone(), handler.clone(), addrs.clone());
+                std::thread::spawn(move || {
+                    let me = ln.local_addr().ok();
+                    while !stop.load(Ordering::SeqCst) {
+                        match ln.accept() {
+                            Ok((s, _)) => {
+                                // Accepted sockets inherit non-blocking on BSDs.
+                                let _ = s.set_nonblocking(false);
+                                let h = handler.clone();
+                                std::thread::spawn(move || h(s));
+                            }
+                            Err(_) => std::thread::sleep(Duration::from_millis(50)),
                         }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50))
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
                     }
-                }
-                addrs.lock().unwrap().retain(|x| Some(*x) != me);
-            });
+                    addrs.lock().unwrap().retain(|x| Some(*x) != me);
+                });
+            }
             Ok(())
         }
     };
     if let Some(b) = bind {
         for a in netif::resolve(&netif::with_port(b, port))? {
-            start(a).with_context(|| format!("listen on {}", netif::dial_string(&a)))?;
+            start(a, 0).with_context(|| format!("listen on {}", netif::dial_string(&a)))?;
         }
         return Ok(Listeners { stop, addrs });
     }
     let mut in_use = None;
-    for a in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
-        if let Err(e) = start(a) {
+    for (a, i) in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
+        if let Err(e) = start(a, i) {
             if e.kind() == io::ErrorKind::AddrInUse {
                 in_use = Some(a);
             }
@@ -180,9 +188,9 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
                 break;
             }
             let have = addrs2.lock().unwrap().clone();
-            for a in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
-                if !have.iter().any(|h| h.ip() == a.ip()) {
-                    let _ = start(a);
+            for (a, i) in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
+                if !have.iter().any(|h| same_place(h, &a)) {
+                    let _ = start(a, i);
                 }
             }
         }

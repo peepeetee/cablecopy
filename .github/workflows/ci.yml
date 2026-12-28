@@ -45,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y dnsmasq-base udhcpc
           cargo build --quiet --locked
-          sudo scripts/test-dhcp.sh target/debug/cablecopy
+          sudo scripts/test-cables.sh target/debug/cablecopy
       - name: web --dhcp on a real port (macOS)
         if: runner.os == 'macOS'
         run: |

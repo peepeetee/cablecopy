@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Runs the DHCP server of `cablecopy web --dhcp` on one cable port, with
+//! Runs the DHCP server of `cablecopy web --dhcp` on every cable port, with
 //! administrator rights, for as long as the `cablecopy web` that started it
-//! lives.
+//! lives. Each cable has a thread and a block of addresses of its own, so
+//! that an address says which cable it is on.
 //!
-//! The port keeps its automatic settings the whole time. It only gets one
+//! A port keeps its automatic settings the whole time. It only gets one
 //! more address, which no system stores: closing the window, a crash of
 //! `cablecopy web` (this process notices and cleans up) and a restart of the
 //! computer all end with the port as it was.
@@ -17,6 +18,8 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// UDP: answers "is this address from cablecopy?". TCP on loopback: held by
@@ -41,16 +44,28 @@ const SCAN_EVERY: Duration = Duration::from_secs(2);
 pub enum Status {
     /// No cable is plugged in.
     NoLink,
+    /// Work on these ports begins; each will say how it went.
+    Looking { ports: Vec<String> },
     /// This computer gives out addresses on `port` and has `ip` there.
     Host { ip: Ipv4Addr, port: String },
     /// The other computer runs `web --dhcp` too and gave us `ip`.
     Client { ip: Ipv4Addr, port: String },
-    /// The other computer took its address.
-    Leased { ip: Ipv4Addr },
+    /// The other computer took its address, and maybe said its name.
+    Leased {
+        ip: Ipv4Addr,
+        port: String,
+        name: Option<String>,
+    },
     /// The port is on a network: not touched.
     Network { port: String, why: String },
-    /// Every address clashes with a network in use.
-    NoAddress,
+    /// Every address clashes with a network in use, or the one the user
+    /// `chose` does.
+    NoAddress {
+        port: String,
+        chose: Option<Ipv4Addr>,
+    },
+    /// This port cannot be used; others go on.
+    PortFailed { port: String, why: String },
     /// Cannot go on.
     Failed { why: String },
 }
@@ -92,8 +107,10 @@ fn bind(it: &Iface, ip: Ipv4Addr, port: u16) -> io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_broadcast(true)?;
     s.set_nonblocking(true)?;
-    // The system's own DHCP client may hold the client port.
-    if port == dhcp::CLIENT_PORT {
+    // The system's own DHCP client may hold the client port. On macOS our
+    // sockets for two cables have the same address; a DHCP server of the
+    // system does not share it, and still shows as an error.
+    if port == dhcp::CLIENT_PORT || cfg!(target_os = "macos") {
         s.set_reuse_address(true)?;
         #[cfg(unix)]
         s.set_reuse_port(true)?;
@@ -124,7 +141,7 @@ struct Added {
 
 impl Added {
     fn new(it: &Iface, ip: Ipv4Addr, prefix: u8) -> io::Result<Added> {
-        note_added(Some((&it.name, ip, prefix)));
+        note_added(|v| v.push((it.name.clone(), ip, prefix)));
         netif::add_addr4(it, ip, prefix)?;
         Ok(Added {
             it: it.clone(),
@@ -138,11 +155,12 @@ impl Drop for Added {
     fn drop(&mut self) {
         // An error means it is gone already (unplugged adapter).
         let _ = netif::remove_addr4(&self.it, self.ip, self.prefix);
-        note_added(None);
+        let me = (self.it.name.clone(), self.ip, self.prefix);
+        note_added(|v| v.retain(|a| *a != me));
     }
 }
 
-/// Where the added address is written down, for the next run to clean up if
+/// Where the added addresses are written down, for the next run to clean up if
 /// this process is killed. Only administrators can write there, and on Unix
 /// it is emptied at a restart, as are the addresses.
 fn note_path() -> PathBuf {
@@ -154,29 +172,35 @@ fn note_path() -> PathBuf {
     }
 }
 
-fn note_added(what: Option<(&str, Ipv4Addr, u8)>) {
-    let _ = match what {
-        Some(w) => std::fs::write(note_path(), serde_json::to_vec(&w).unwrap_or_default()),
-        None => std::fs::remove_file(note_path()),
+type Note = Vec<(String, Ipv4Addr, u8)>;
+
+fn note_added(change: impl FnOnce(&mut Note)) {
+    static NOW: Mutex<Note> = Mutex::new(Vec::new());
+    let mut v = NOW.lock().unwrap();
+    change(&mut v);
+    let _ = if v.is_empty() {
+        std::fs::remove_file(note_path())
+    } else {
+        std::fs::write(note_path(), serde_json::to_vec(&*v).unwrap_or_default())
     };
 }
 
-/// Take away an address left by an instance that was killed.
+/// Take away addresses left by an instance that was killed.
 fn clean_up_leftover() {
     let Ok(b) = std::fs::read(note_path()) else {
         return;
     };
-    if let Ok((name, ip, prefix)) = serde_json::from_slice::<(String, Ipv4Addr, u8)>(&b) {
+    let ifs = netif::list_raw().unwrap_or_default();
+    for (name, ip, prefix) in serde_json::from_slice::<Note>(&b).unwrap_or_default() {
         // Nothing but what we add ourselves.
         let ours = (prefix == dhcp::PREFIX && ip.is_private()) || ip.is_link_local();
-        let ifs = netif::list_raw().unwrap_or_default();
         if let Some(it) = ifs.iter().find(|i| i.name == name && ours) {
             if it.addrs.iter().any(|a| a.ip == ip && a.prefix == prefix) {
                 let _ = netif::remove_addr4(it, ip, prefix);
             }
         }
     }
-    note_added(None);
+    note_added(Vec::clear);
 }
 
 /// Why work on a port ended.
@@ -189,12 +213,19 @@ enum End {
     Leave,
 }
 
-/// Everything one run needs.
+/// What the threads have in common.
+struct Shared {
+    /// To write to; the lines must not mix.
+    parent: Mutex<TcpStream>,
+    nonce: Mutex<Nonce>,
+}
+
+/// Everything the work on one port needs.
 struct Run {
+    /// To notice that it is gone.
     parent: TcpStream,
     told: Option<Status>,
-    nonce: Nonce,
-    chose: Option<Ipv4Addr>,
+    shared: Arc<Shared>,
 }
 
 /// The sockets for one address on the port.
@@ -588,17 +619,48 @@ fn usable(it: &Iface, all: &[Iface]) -> bool {
 /// The ports to try, best first: Ethernet, then USB4, which also works well
 /// without DHCP. Ports of a network come last, so that their name is told
 /// when there is nothing better.
-fn ports(all: &[Iface], only: Option<&str>) -> Vec<Iface> {
-    let mut v: Vec<Iface> = match only {
-        Some(n) => all
+fn ports(all: &[Iface], only: &[String]) -> Vec<Iface> {
+    if !only.is_empty() {
+        // In the order given.
+        return only
             .iter()
-            .filter(|i| i.name.eq_ignore_ascii_case(n) && i.up && i.running && i.mac.is_some())
+            .filter_map(|n| all.iter().find(|i| i.name.eq_ignore_ascii_case(n)))
+            .filter(|i| i.up && i.running && i.mac.is_some())
             .cloned()
-            .collect(),
-        None => all.iter().filter(|i| usable(i, all)).cloned().collect(),
-    };
+            .collect();
+    }
+    let mut v: Vec<Iface> = all.iter().filter(|i| usable(i, all)).cloned().collect();
     v.sort_by_key(|i| (on_network(i).is_some(), i.os_says_tb));
     v
+}
+
+/// The address for each port, kept while this process lives.
+struct Plan {
+    chose: Option<Ipv4Addr>,
+    given: Vec<(String, Ipv4Addr)>,
+}
+
+impl Plan {
+    /// Our address on `port`. The one the user chose goes to the first port
+    /// that asks. `Err`: none is free, with the one chosen if it was that.
+    fn address(
+        &mut self,
+        port: &str,
+        used: &[(Ipv4Addr, u8)],
+    ) -> Result<Ipv4Addr, Option<Ipv4Addr>> {
+        let had = self.given.iter().position(|g| g.0 == port);
+        let had = had.map(|i| self.given.remove(i).1);
+        let mut used = used.to_vec();
+        used.extend(self.given.iter().map(|g| (g.1, dhcp::PREFIX)));
+        let chose = self.chose.filter(|c| !self.given.iter().any(|g| g.1 == *c));
+        let ip = match (chose, had) {
+            (Some(c), _) => dhcp::pick_host(Some(c), &used).ok_or(Some(c))?,
+            (None, Some(ip)) if !dhcp::clashes(ip, &used, false) => ip,
+            _ => dhcp::pick_host(None, &used).ok_or(None)?,
+        };
+        self.given.push((port.to_string(), ip));
+        Ok(ip)
+    }
 }
 
 /// The address of a network on this port, ignoring one that is left of an
@@ -607,7 +669,7 @@ fn on_network(it: &Iface) -> Option<IpAddr> {
     let left = it.addrs.iter().find_map(|a| match a.ip {
         IpAddr::V4(v) if a.prefix == dhcp::PREFIX => {
             let host = dhcp::other_end(v)?;
-            dhcp::HOST_IPS.contains(&host).then_some(v)
+            dhcp::host_ips().any(|h| h == host).then_some(v)
         }
         _ => None,
     });
@@ -660,7 +722,7 @@ impl Run {
         }
         let mut line = serde_json::to_vec(&s).unwrap_or_default();
         line.push(b'\n');
-        let _ = self.parent.write_all(&line);
+        let _ = self.shared.parent.lock().unwrap().write_all(&line);
         self.told = Some(s);
     }
 
@@ -681,14 +743,15 @@ impl Run {
         self.parent_gone() || stop_asked()
     }
 
-    fn port(&mut self, it: &Iface, all: &[Iface]) -> io::Result<End> {
+    fn nonce(&self) -> Nonce {
+        *self.shared.nonce.lock().unwrap()
+    }
+
+    /// Work on one port, with `ip` for our end of its cable.
+    fn port(&mut self, it: &Iface, ip: Ipv4Addr) -> io::Result<End> {
         if let Some(ip) = on_network(it) {
             return Ok(self.leave(it, Network::Address(ip)));
         }
-        let Some(ip) = dhcp::pick_host(self.chose, &in_use(all, it)) else {
-            self.tell(Status::NoAddress);
-            return Ok(End::Leave);
-        };
         let Some(mac) = it.mac else {
             return Ok(End::Leave);
         };
@@ -724,22 +787,23 @@ impl Run {
         #[cfg(not(windows))]
         let ip = Ipv4Addr::UNSPECIFIED;
         let s = Socks::new(it, mac, ip)?;
+        let nonce = self.nonce();
         let start = Instant::now();
         let mut asked: Option<Instant> = None;
         while start.elapsed() < PROBE_FOR {
             if asked.is_none_or(|t| t.elapsed() >= PROBE_EVERY) {
-                s.probe(&self.nonce)?;
+                s.probe(&nonce)?;
                 asked = Some(Instant::now());
             }
             if self.tick() {
                 return Ok(Look::End(End::Parent));
             }
             for m in s.answers().into_iter().chain(s.questions()) {
-                match judge(&m, &self.nonce, None) {
+                match judge(&m, &nonce, None) {
                     Verdict::Clear => {}
                     Verdict::Yield => {
                         // It may not have heard of us yet.
-                        s.probe(&self.nonce)?;
+                        s.probe(&nonce)?;
                         return Ok(Look::Yield);
                     }
                     Verdict::Taken(ip) => return Ok(Look::Taken(ip)),
@@ -757,7 +821,8 @@ impl Run {
 
     /// Give out addresses until something changes.
     fn serve(&mut self, it: &Iface, mac: Mac, ip: Ipv4Addr) -> io::Result<End> {
-        let mut host = Host::new(ip, self.nonce, mac)
+        let nonce = self.nonce();
+        let mut host = Host::new(ip, nonce, mac)
             .ok_or_else(|| io::Error::other(format!("{ip} cannot be used on a cable")))?;
         let _added = Added::new(it, ip, dhcp::PREFIX)?;
         let s = Socks::new(it, mac, ip)?;
@@ -795,11 +860,15 @@ impl Run {
                             s.reply(&r)?;
                         }
                         if r.kind() == Some(dhcp::kind::ACK) && !r.yiaddr.is_unspecified() {
-                            self.tell(Status::Leased { ip: r.yiaddr });
+                            self.tell(Status::Leased {
+                                ip: r.yiaddr,
+                                port: it.name.clone(),
+                                name: host.client_name.clone(),
+                            });
                         }
                     }
                     Answer::SendAfterCheck(r) => {
-                        s.probe(&self.nonce)?;
+                        s.probe(&nonce)?;
                         waiting = Some((Instant::now() + LAST_LOOK, r));
                     }
                     Answer::Stop(why) => return Ok(self.leave(it, why)),
@@ -823,7 +892,7 @@ impl Run {
             }
             if probed.elapsed() >= RECHECK_EVERY {
                 probed = Instant::now();
-                s.probe(&self.nonce)?;
+                s.probe(&nonce)?;
             }
             if scanned.elapsed() >= SCAN_EVERY {
                 scanned = Instant::now();
@@ -845,6 +914,7 @@ impl Run {
     /// The other computer gives out addresses: take one.
     fn join(&mut self, it: &Iface) -> io::Result<End> {
         renew(it);
+        let nonce = self.nonce();
         let start = Instant::now();
         let mut missing_since: Option<Instant> = None;
         let mut scanned: Option<Instant> = None;
@@ -859,6 +929,10 @@ impl Run {
             let Some(now) = still_there(it) else {
                 return Ok(End::Again);
             };
+            if self.nonce() != nonce {
+                // A second cable was plugged in: see [`dhcp::hub`].
+                return Ok(End::Again);
+            }
             match now.addrs.iter().find_map(confirmed) {
                 Some(ip) => {
                     missing_since = None;
@@ -932,13 +1006,13 @@ fn stop_asked() -> bool {
 
 /// The whole life of the elevated process. `parent`: where `cablecopy web`
 /// listens on loopback; `token` proves to it that this is the process it
-/// started. `open_port` lets the cable through the firewall, for the port
-/// with the name it gets.
+/// started. `only`: the ports to use, or none for all cables. `open_port`
+/// lets the cable through the firewall, for the port with the name it gets.
 pub fn run(
     parent: SocketAddr,
     token: &str,
     chose: Option<Ipv4Addr>,
-    only: Option<&str>,
+    only: &[String],
     mut open_port: impl FnMut(&str),
 ) -> io::Result<()> {
     catch_signals();
@@ -948,13 +1022,19 @@ pub fn run(
     let mut parent = TcpStream::connect_timeout(&parent, Duration::from_secs(5))?;
     parent.write_all(format!("{token}\n").as_bytes())?;
     parent.set_nonblocking(true)?;
-    let mut r = Run {
-        parent,
-        told: None,
-        nonce: random_bytes(),
-        chose,
+    let shared = Arc::new(Shared {
+        parent: Mutex::new(parent.try_clone()?),
+        nonce: Mutex::new(dhcp::new_nonce(false)),
+    });
+    let new_run = || -> io::Result<Run> {
+        Ok(Run {
+            parent: parent.try_clone()?,
+            told: None,
+            shared: shared.clone(),
+        })
     };
-    // One at a time: a second one would fight over the port and the cleanup.
+    let mut r = new_run()?;
+    // One at a time: a second one would fight over the ports and the cleanup.
     let Ok(_only_one) = TcpListener::bind((Ipv4Addr::LOCALHOST, CHECK_PORT)) else {
         r.tell(Status::Failed {
             why: "cablecopy web --dhcp is already running on this computer".into(),
@@ -962,52 +1042,152 @@ pub fn run(
         return Ok(());
     };
     clean_up_leftover();
-    // Ports to leave alone, and whether the cable has been out since.
-    let mut left: HashMap<String, ()> = HashMap::new();
-    let mut opened: Option<String> = None;
-    let mut errors = 0;
+    let mut work: HashMap<String, Port> = HashMap::new();
+    let mut plan = Plan {
+        chose,
+        given: vec![],
+    };
+    let end = supervise(&mut r, &mut work, &mut plan, &new_run, only, &mut open_port);
+    // The others end when `cablecopy web` does, or when it hears of the
+    // error; they take their addresses away.
+    if end.is_err() {
+        let _ = parent.shutdown(std::net::Shutdown::Both);
+    }
+    for (_, p) in work {
+        if let Port::Busy(h, _) = p {
+            let _ = h.join();
+        }
+    }
+    end
+}
+
+/// What became of a port.
+enum Port {
+    /// A thread works on it; errors in a row before that.
+    Busy(JoinHandle<io::Result<End>>, u32),
+    /// To be tried again, not before.
+    Retry(Instant, u32),
+    /// Not touched again until its cable has been out.
+    Left,
+}
+
+/// Have a thread on every cable until `cablecopy web` is gone.
+fn supervise(
+    r: &mut Run,
+    work: &mut HashMap<String, Port>,
+    plan: &mut Plan,
+    new_run: &dyn Fn() -> io::Result<Run>,
+    only: &[String],
+    open_port: &mut dyn FnMut(&str),
+) -> io::Result<()> {
+    let mut opened: Vec<String> = Vec::new();
     loop {
         let all = netif::list_raw()?;
-        let ports = ports(&all, only);
-        left.retain(|n, _| ports.iter().any(|p| p.name == *n));
-        let next = ports.iter().find(|p| !left.contains_key(&p.name));
-        let Some(it) = next else {
-            if ports.is_empty() {
-                r.tell(Status::NoLink);
-            }
-            let t = Instant::now();
-            while t.elapsed() < SCAN_EVERY {
-                if r.tick() {
-                    return Ok(());
+        // The threads that ended.
+        let ended: Vec<String> = work
+            .iter()
+            .filter(|(_, p)| matches!(p, Port::Busy(h, _) if h.is_finished()))
+            .map(|(n, _)| n.clone())
+            .collect();
+        for name in ended {
+            let Some(Port::Busy(h, errors)) = work.remove(&name) else {
+                continue;
+            };
+            let end = h
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("a bug in cablecopy")));
+            match end {
+                Ok(End::Parent) => return Ok(()),
+                Ok(End::Again) => {}
+                Ok(End::Leave) => {
+                    plan.given.retain(|g| g.0 != name);
+                    work.insert(name, Port::Left);
+                }
+                // A port that is just coming up or going away; not forever.
+                Err(_) if errors < 5 => {
+                    let at = Instant::now() + Duration::from_secs(1);
+                    work.insert(name, Port::Retry(at, errors + 1));
+                }
+                Err(e) => {
+                    r.tell(Status::PortFailed {
+                        port: name.clone(),
+                        why: e.to_string(),
+                    });
+                    work.insert(name, Port::Left);
                 }
             }
-            continue;
-        };
-        if on_network(it).is_none() && opened.as_ref() != Some(&it.name) {
-            open_port(&it.name);
-            opened = Some(it.name.clone());
         }
-        match r.port(it, &all) {
-            Ok(End::Parent) => return Ok(()),
-            Ok(End::Again) => errors = 0,
-            Ok(End::Leave) => {
-                errors = 0;
-                left.insert(it.name.clone(), ());
-            }
-            // A port that is just coming up or going away; not forever.
-            Err(_) if errors < 5 => {
-                errors += 1;
-                for _ in 0..30 {
-                    if r.tick() {
-                        return Ok(());
+        let found = ports(&all, only);
+        work.retain(|n, p| matches!(p, Port::Busy(..)) || found.iter().any(|f| f.name == *n));
+        // Ports of a network only matter when there is nothing better: then
+        // the first one is named.
+        let busy = |n: &str| matches!(work.get(n), Some(Port::Busy(..)));
+        let free = |f: &&Iface| busy(&f.name) || on_network(f).is_none();
+        let mut use_now: Vec<Iface> = found.iter().filter(free).cloned().collect();
+        if use_now.len() > 1 && !dhcp::hub(&r.nonce()) {
+            *r.shared.nonce.lock().unwrap() = dhcp::new_nonce(true);
+        }
+        if use_now.is_empty() {
+            use_now.extend(found.first().cloned());
+        }
+        if use_now.is_empty() {
+            r.tell(Status::NoLink);
+        }
+        use_now.retain(|f| match work.get(&f.name) {
+            None => true,
+            Some(Port::Retry(at, _)) => Instant::now() >= *at,
+            Some(_) => false,
+        });
+        if !use_now.is_empty() {
+            r.tell(Status::Looking {
+                ports: use_now.iter().map(|f| f.name.clone()).collect(),
+            });
+        }
+        // First all addresses, in order, then the threads: which cable gets
+        // which must not depend on who is faster.
+        let mut start = Vec::new();
+        for it in use_now {
+            let ip = match on_network(&it) {
+                // Its thread only says so.
+                Some(_) => Ipv4Addr::UNSPECIFIED,
+                None => match plan.address(&it.name, &in_use(&all, &it)) {
+                    Ok(ip) => ip,
+                    Err(chose) => {
+                        r.tell(Status::NoAddress {
+                            port: it.name.clone(),
+                            chose,
+                        });
+                        work.insert(it.name, Port::Left);
+                        continue;
                     }
-                }
+                },
+            };
+            if !ip.is_unspecified() && !opened.contains(&it.name) {
+                open_port(&it.name);
+                opened.push(it.name.clone());
             }
-            Err(e) => {
-                r.tell(Status::Failed {
-                    why: format!("{}: {e}", it.name),
-                });
+            start.push((it, ip));
+        }
+        for (it, ip) in start {
+            let errors = match work.get(&it.name) {
+                Some(Port::Retry(_, n)) => *n,
+                _ => 0,
+            };
+            let mut run = new_run()?;
+            let name = it.name.clone();
+            let h = std::thread::spawn(move || run.port(&it, ip));
+            work.insert(name, Port::Busy(h, errors));
+        }
+        let t = Instant::now();
+        while t.elapsed() < SCAN_EVERY {
+            if r.tick() {
                 return Ok(());
+            }
+            if work
+                .values()
+                .any(|p| matches!(p, Port::Busy(h, _) if h.is_finished()))
+            {
+                break;
             }
         }
     }
@@ -1046,11 +1226,46 @@ mod tests {
         let hyperv = iface("vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter", &[]);
         let bond = iface("bond0", "", &[]);
         let all = [usb4, wifi, out, lan, free, hyperv, bond];
-        let names =
-            |only| -> Vec<String> { ports(&all, only).into_iter().map(|i| i.name).collect() };
-        assert_eq!(names(None), ["Ethernet", "Ethernet 5", "Ethernet 3"]);
-        assert_eq!(names(Some("ethernet 5")), ["Ethernet 5"]);
-        assert!(names(Some("Ethernet 2")).is_empty());
+        let names = |only: &[&str]| -> Vec<String> {
+            let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
+            ports(&all, &only).into_iter().map(|i| i.name).collect()
+        };
+        assert_eq!(names(&[]), ["Ethernet", "Ethernet 5", "Ethernet 3"]);
+        assert_eq!(names(&["ethernet 5"]), ["Ethernet 5"]);
+        assert_eq!(
+            names(&["Ethernet 5", "ethernet"]),
+            ["Ethernet 5", "Ethernet"]
+        );
+        assert!(names(&["Ethernet 2"]).is_empty());
+    }
+
+    #[test]
+    fn each_cable_has_its_own_address() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let mut p = Plan {
+            chose: None,
+            given: vec![],
+        };
+        assert_eq!(p.address("a", &[]), Ok(ip("192.168.67.1")));
+        assert_eq!(p.address("b", &[]), Ok(ip("172.16.67.1")));
+        // The same after a cable was out and in again.
+        assert_eq!(p.address("a", &[]), Ok(ip("192.168.67.1")));
+        assert_eq!(p.address("b", &[]), Ok(ip("172.16.67.1")));
+        // Unless a network took it meanwhile.
+        let vpn = [(ip("172.16.0.0"), 12)];
+        assert_eq!(p.address("b", &vpn), Ok(ip("10.67.67.1")));
+        assert_eq!(p.address("c", &vpn), Ok(ip("192.168.67.5")));
+
+        let mut p = Plan {
+            chose: Some(ip("10.1.1.1")),
+            given: vec![],
+        };
+        assert_eq!(p.address("a", &[]), Ok(ip("10.1.1.1")));
+        assert_eq!(p.address("b", &[]), Ok(ip("192.168.67.1")));
+        assert_eq!(p.address("a", &[]), Ok(ip("10.1.1.1")));
+        let lan = [(ip("10.1.1.0"), 24)];
+        assert_eq!(p.address("a", &lan), Err(Some(ip("10.1.1.1"))));
+        assert_eq!(p.address("b", &[(ip("0.0.0.0"), 8)]), Ok(ip("10.1.1.1")));
     }
 
     #[test]

@@ -17,6 +17,9 @@ pub const HOST_IPS: [Ipv4Addr; 3] = [
     Ipv4Addr::new(172, 16, 67, 1),
     Ipv4Addr::new(10, 67, 67, 1),
 ];
+/// For more cables, or when all of the above are taken: the blocks after
+/// them.
+const MORE_BLOCKS: u32 = 7;
 /// The cable gets four addresses, of which two can be used: one per
 /// computer.
 pub const PREFIX: u8 = 30;
@@ -39,6 +42,7 @@ pub mod opt {
     pub const PARAMETERS: u8 = 55;
     pub const RENEWAL_TIME: u8 = 58;
     pub const REBINDING_TIME: u8 = 59;
+    pub const HOST_NAME: u8 = 12;
     pub const VENDOR_CLASS: u8 = 60;
     /// Site-specific: the sender's [`super::Nonce`].
     pub const NONCE: u8 = 224;
@@ -58,6 +62,25 @@ pub type Mac = [u8; 6];
 /// Random, one per run. Of two computers that both want to give out
 /// addresses, the lower one does.
 pub type Nonce = [u8; 8];
+
+/// A computer with several cables starts its nonce with 0 and gives out the
+/// addresses on all of them, even if the other end already does: two others
+/// that know nothing of each other would both choose the same ones.
+pub fn hub(n: &Nonce) -> bool {
+    n[0] == 0
+}
+
+pub fn new_nonce(is_hub: bool) -> Nonce {
+    let mut n: Nonce = crate::util::random_bytes();
+    n[0] = if is_hub { 0 } else { n[0].max(1) };
+    n
+}
+
+/// Addresses for our end of a cable, in the order to try them.
+pub fn host_ips() -> impl Iterator<Item = Ipv4Addr> {
+    (0..=MORE_BLOCKS)
+        .flat_map(|n| HOST_IPS.map(|ip| Ipv4Addr::from(u32::from(ip) + (n << (32 - PREFIX)))))
+}
 
 /// The other usable address in the block of four that `ip` is in. `None` if
 /// `ip` is the first or last of the block, which no computer can have.
@@ -105,7 +128,7 @@ pub fn clashes(ip: Ipv4Addr, used: &[(Ipv4Addr, u8)], chose: bool) -> bool {
 pub fn pick_host(chose: Option<Ipv4Addr>, used: &[(Ipv4Addr, u8)]) -> Option<Ipv4Addr> {
     match chose {
         Some(ip) => Some(ip).filter(|ip| !clashes(*ip, used, true)),
-        None => HOST_IPS.into_iter().find(|ip| !clashes(*ip, used, false)),
+        None => host_ips().find(|ip| !clashes(*ip, used, false)),
     }
 }
 
@@ -253,6 +276,11 @@ impl Msg {
         self.option(opt::NONCE)?.try_into().ok()
     }
 
+    /// What the sender calls itself.
+    pub fn host_name(&self) -> Option<String> {
+        crate::names::clean(&String::from_utf8_lossy(self.option(opt::HOST_NAME)?))
+    }
+
     pub fn server_id(&self) -> Option<Ipv4Addr> {
         self.option_ip(opt::SERVER_ID)
     }
@@ -296,6 +324,8 @@ pub struct Host {
     /// This computer's end of the cable: its DHCP client keeps asking there.
     own: Mac,
     client: Option<Mac>,
+    /// The client's name, if it gave one.
+    pub client_name: Option<String>,
     answered: bool,
 }
 
@@ -308,6 +338,7 @@ impl Host {
             nonce,
             own,
             client: None,
+            client_name: None,
             answered: false,
         })
     }
@@ -357,6 +388,7 @@ impl Host {
         if *self.client.get_or_insert(m.mac) != m.mac {
             return Answer::Stop(Network::SecondDevice);
         }
+        self.client_name = m.host_name().or(self.client_name.take());
         match k {
             kind::DISCOVER => {
                 let offer = self.reply(m, kind::OFFER);
@@ -405,6 +437,13 @@ pub enum Verdict {
 pub fn judge(m: &Msg, nonce: &Nonce, serving: Option<Ipv4Addr>) -> Verdict {
     match (m.op, m.nonce()) {
         (_, Some(n)) if n == *nonce => Verdict::Clear, // our own, looped back
+        (_, Some(n)) if hub(&n) != hub(nonce) => {
+            if hub(&n) {
+                Verdict::Yield
+            } else {
+                Verdict::Clear
+            }
+        }
         // The one that already serves keeps doing so.
         (2, Some(_)) if serving.is_none() => Verdict::Yield,
         (2, Some(n)) if n < *nonce => Verdict::Yield,
@@ -620,5 +659,59 @@ mod tests {
         let to = from(THIRD, kind::DISCOVER, &[]);
         assert_eq!(high.on_server(&low.reply(&to, kind::OFFER)), Verdict::Yield);
         assert_eq!(low.on_server(&high.reply(&to, kind::OFFER)), Verdict::Clear);
+    }
+
+    #[test]
+    fn more_cables() {
+        let v: Vec<String> = host_ips().map(|i| i.to_string()).collect();
+        assert_eq!(
+            v[..5],
+            [
+                "192.168.67.1",
+                "172.16.67.1",
+                "10.67.67.1",
+                "192.168.67.5",
+                "172.16.67.5"
+            ]
+        );
+        assert!(host_ips().all(|i| other_end(i).is_some()));
+        // What one cable has, the next does not get.
+        let first = pick_host(None, &[]).unwrap();
+        let second = pick_host(None, &[(first, PREFIX)]).unwrap();
+        assert_eq!(second, HOST_IPS[1]);
+    }
+
+    #[test]
+    fn the_computer_with_several_cables_goes_first() {
+        let hub_nonce = new_nonce(true);
+        let plain = new_nonce(false);
+        assert!(hub(&hub_nonce) && !hub(&plain));
+        let msg = |op, n: Nonce| {
+            let mut m = Msg::new(
+                op,
+                if op == 1 { kind::DISCOVER } else { kind::OFFER },
+                1,
+                PEER,
+            );
+            m.options.push((opt::VENDOR_CLASS, MARK.to_vec()));
+            m.options.push((opt::NONCE, n.to_vec()));
+            m
+        };
+        for serving in [None, Some(HOST_IP)] {
+            for op in [1, 2] {
+                assert_eq!(judge(&msg(op, hub_nonce), &plain, serving), Verdict::Yield);
+                assert_eq!(judge(&msg(op, plain), &hub_nonce, serving), Verdict::Clear);
+            }
+        }
+    }
+
+    #[test]
+    fn the_client_says_its_name() {
+        let mut h = host();
+        let mut m = from(PEER, kind::DISCOVER, &[]);
+        m.options.push((opt::HOST_NAME, b"MacBook-Pro".to_vec()));
+        h.on_client(&m);
+        h.on_client(&from(PEER, kind::DISCOVER, &[]));
+        assert_eq!(h.client_name.as_deref(), Some("MacBook-Pro"));
     }
 }

@@ -12,9 +12,9 @@ use anyhow::{bail, Result};
 use std::process::Command;
 
 /// What the firewall rules are limited to: the link-local ranges and the
-/// few addresses that `web --dhcp` gives out ([`cablecopy::dhcp::HOST_IPS`]).
+/// few addresses that `web --dhcp` gives out ([`cablecopy::dhcp::host_ips`]).
 pub const REMOTE_SCOPE: &str =
-    "169.254.0.0/16,fe80::/10,192.168.67.0/30,172.16.67.0/30,10.67.67.0/30";
+    "169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27";
 /// Made by `web --dhcp` while it runs; removed by it, or here if it was
 /// killed.
 pub const RULE_DHCP: &str = "cablecopy-dhcp";
@@ -795,9 +795,9 @@ mod tests {
 
     #[test]
     fn rules_cover_the_dhcp_addresses() {
-        for ip in cablecopy::dhcp::HOST_IPS {
-            let net = std::net::Ipv4Addr::from(u32::from(ip) & !3);
-            let scope = format!("{net}/{}", cablecopy::dhcp::PREFIX);
+        for ip in cablecopy::dhcp::host_ips() {
+            let net = std::net::Ipv4Addr::from(u32::from(ip) & !31);
+            let scope = format!("{net}/27");
             assert!(REMOTE_SCOPE.split(',').any(|s| s == scope), "{scope}");
         }
     }
@@ -806,7 +806,7 @@ mod tests {
     fn windows_script_port_80_is_for_this_program() {
         let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
-            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
+            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
     }
 
@@ -814,13 +814,13 @@ mod tests {
     fn windows_script_scopes_rules_to_link_local() {
         let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
+            "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains(
-            "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
+            "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/30'"
+            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains("-NetworkCategory Private"));
         assert!(!s.contains("InterfaceMetric"));

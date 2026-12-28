@@ -3,8 +3,9 @@
 //! MTU, link state, driver and bus come from /sys/class/net. Renamed
 //! interfaces are still recognised by their driver or bus.
 
-use super::unix::run;
+use super::unix::{parse_mac, run};
 use super::Iface;
+use crate::neighbors::Entry;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
@@ -45,12 +46,27 @@ pub fn list_raw() -> io::Result<Vec<Iface>> {
     Ok(ifs)
 }
 
-fn parse_mac(s: &str) -> Option<[u8; 6]> {
-    let v: Vec<u8> = s
-        .split(':')
-        .map(|h| u8::from_str_radix(h, 16).ok())
-        .collect::<Option<_>>()?;
-    v.try_into().ok()
+/// Other computers this one talked to.
+pub fn neighbors() -> io::Result<Vec<Entry>> {
+    Ok(parse_neighbors(&run("ip", &["neigh", "show"])?))
+}
+
+fn parse_neighbors(s: &str) -> Vec<Entry> {
+    s.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let after = |w: &str| f.iter().position(|x| *x == w).and_then(|i| f.get(i + 1));
+            // Entries that failed have no "lladdr", or say so.
+            if f.contains(&"FAILED") {
+                return None;
+            }
+            Some(Entry {
+                ifindex: name_to_index(after("dev")?)?,
+                ip: f[0].parse().ok()?,
+                mac: parse_mac(after("lladdr")?)?,
+            })
+        })
+        .collect()
 }
 
 /// Give an interface one more IPv4 address, until the next restart. What
@@ -118,6 +134,15 @@ mod tests {
                 "10.0.0.0/8 "
             ]
         );
+        let lo = name_to_index("lo").unwrap();
+        let n = parse_neighbors(
+            "169.254.1.2 dev lo lladdr 02:00:00:00:00:05 REACHABLE\n\
+             fe80::1 dev lo lladdr 02:00:00:00:00:05 router STALE\n\
+             169.254.1.3 dev lo  INCOMPLETE\n\
+             169.254.1.4 dev lo lladdr 02:00:00:00:00:06 FAILED\n",
+        );
+        assert_eq!(n.len(), 2);
+        assert_eq!((n[1].ifindex, n[1].mac), (lo, [2, 0, 0, 0, 0, 5]));
         assert_eq!(parse_mac("02:00:00:aa:00:0f"), Some([2, 0, 0, 0xaa, 0, 15]));
         assert_eq!(parse_mac("00:00:00:00"), None);
     }

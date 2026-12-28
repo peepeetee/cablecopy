@@ -20,6 +20,8 @@ pub mod connect;
 pub mod dhcp;
 pub mod discovery;
 pub mod dropped;
+pub mod names;
+pub mod neighbors;
 pub mod netif;
 pub mod plan;
 pub mod proto;

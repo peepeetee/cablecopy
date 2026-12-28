@@ -6,14 +6,19 @@
 //! the OS may route a connection to the peer away from the Thunderbolt link.
 //! A [`Target`] therefore carries the interface the peer was seen on, and
 //! IPv4 sockets are pinned to it (IP_BOUND_IF on macOS, IP_UNICAST_IF plus a
-//! source-address bind on Windows, a source bind elsewhere). Scoped IPv6
+//! source-address bind on Windows, SO_BINDTODEVICE elsewhere). Scoped IPv6
 //! link-local addresses carry their interface in the scope id already.
+//!
+//! With two computers connected, an IPv4 address does not say which cable it
+//! is on. Addresses that were heard come with their interface; a typed one
+//! is tried on every cable. Listeners are pinned as well ([`listen`]), so
+//! that answers leave through the port the question came in.
 
 use crate::netif::{self, Iface};
 use crate::util::out_of_buffers;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -68,17 +73,20 @@ impl Target {
     }
 }
 
-/// Sort targets into preference order and drop duplicates.
+/// Sort targets into preference order and drop duplicates. The same address
+/// on two interfaces is two targets; one with no interface adds nothing to
+/// one that has it.
 pub fn order(ts: &mut Vec<Target>) {
     ts.sort_by_key(Target::rank);
-    let mut seen = Vec::new();
+    let mut seen: Vec<(SocketAddr, u32)> = Vec::new();
     ts.retain(|t| {
-        if seen.contains(&t.addr) {
-            false
-        } else {
-            seen.push(t.addr);
-            true
+        let dup = seen
+            .iter()
+            .any(|(a, i)| *a == t.addr && (*i == t.ifindex || t.ifindex == 0));
+        if !dup {
+            seen.push((t.addr, t.ifindex));
         }
+        !dup
     });
 }
 
@@ -92,21 +100,36 @@ pub fn iface_for_v4(ifaces: &[Iface], ip: &IpAddr) -> Option<(u32, IpAddr)> {
     })
 }
 
-/// Pin a Target for `addr`: link-local IPv4 gets the Thunderbolt interface
-/// whose subnet holds it.
-pub fn target_for(addr: SocketAddr, tb: &[Iface]) -> Target {
-    let mut t = Target::unbound(addr);
+/// Pin `addr`: link-local IPv4 gets a target for each cable whose subnet
+/// holds it, since every one of them may lead there.
+pub fn pinned(addr: SocketAddr, cables: &[Iface]) -> Vec<Target> {
+    let mut v = Vec::new();
     match addr {
-        SocketAddr::V4(v) if v.ip().is_link_local() => {
-            if let Some((idx, local)) = iface_for_v4(tb, &addr.ip()) {
-                t.ifindex = idx;
-                t.local = Some(local);
+        SocketAddr::V4(a) if a.ip().is_link_local() => {
+            // Our own address is on no cable.
+            let ours = |i: &Iface| i.addrs.iter().any(|a| a.ip == addr.ip());
+            if !cables.iter().any(ours) {
+                v.extend(cables.iter().filter_map(|i| {
+                    let (ifindex, local) = iface_for_v4(std::slice::from_ref(i), &addr.ip())?;
+                    Some(Target {
+                        addr,
+                        ifindex,
+                        local: Some(local),
+                    })
+                }));
             }
         }
-        SocketAddr::V6(v) => t.ifindex = v.scope_id(),
+        SocketAddr::V6(a) => v.push(Target {
+            addr,
+            ifindex: a.scope_id(),
+            local: None,
+        }),
         _ => {}
     }
-    t
+    if v.is_empty() {
+        v.push(Target::unbound(addr));
+    }
+    v
 }
 
 /// Resolve `host:port` into ordered targets.
@@ -114,7 +137,7 @@ pub fn targets_for(addr: &str) -> io::Result<Vec<Target>> {
     let tb = netif::candidates().unwrap_or_default();
     let mut v: Vec<Target> = netif::resolve(addr)?
         .into_iter()
-        .map(|a| target_for(a, &tb))
+        .flat_map(|a| pinned(a, &tb))
         .collect();
     order(&mut v);
     Ok(v)
@@ -160,9 +183,57 @@ pub(crate) fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) fn pin_v4(_s: &Socket, _ifindex: u32) -> io::Result<()> {
-    Ok(()) // the source-address bind below does the work on Linux
+    Ok(()) // the source-address bind below has to do
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pin_v4(s: &Socket, ifindex: u32) -> io::Result<()> {
+    let Some(name) = netif::index_to_name(ifindex) else {
+        return Ok(());
+    };
+    match s.bind_device(Some(name.as_bytes())) {
+        // Before Linux 5.7 only root may; the system's routes decide then.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        r => r,
+    }
+}
+
+/// Listen on `addr`, one of our addresses on the interface `ifindex` (0: not
+/// tied to one). Answers go out through that interface, also when another
+/// cable has the same subnet: Linux picks one by its routes otherwise.
+/// Windows does the right thing by itself (strong host sends) unless that
+/// was turned off; macOS does too and gets no option here, because a socket
+/// tied to a port there does not hear this machine itself.
+pub fn listen(addr: SocketAddr, ifindex: u32) -> io::Result<Vec<TcpListener>> {
+    #[cfg(any(windows, target_os = "linux"))]
+    if addr.is_ipv4() && ifindex != 0 {
+        let open = |pin: &dyn Fn(&Socket) -> io::Result<()>| -> io::Result<TcpListener> {
+            let s = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+            // As the standard library does; on Windows it means something else.
+            #[cfg(not(windows))]
+            s.set_reuse_address(true)?;
+            pin(&s)?;
+            s.bind(&addr.into())?;
+            s.listen(128)?;
+            Ok(s.into())
+        };
+        #[cfg(windows)]
+        return Ok(vec![open(&|s| pin_v4(s, ifindex))?]);
+        #[cfg(target_os = "linux")]
+        if let Some(name) = netif::index_to_name(ifindex) {
+            let on = |dev: &str| open(&|s: &Socket| s.bind_device(Some(dev.as_bytes())));
+            match on(&name) {
+                // This machine reaches its own address through "lo".
+                Ok(l) => return Ok(std::iter::once(l).chain(on("lo")).collect()),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    let _ = ifindex;
+    Ok(vec![TcpListener::bind(addr)?])
 }
 
 /// Waits between attempts when the system is out of network buffers.
@@ -285,11 +356,33 @@ mod tests {
 
     #[test]
     fn v4_link_local_is_pinned_to_the_tb_interface() {
-        let t = target_for("169.254.10.1:46702".parse().unwrap(), &[tb_iface()]);
-        assert_eq!(t.ifindex, 7);
-        assert_eq!(t.local, Some("169.254.10.2".parse().unwrap()));
-        let t = target_for("10.0.0.2:46702".parse().unwrap(), &[tb_iface()]);
-        assert_eq!((t.ifindex, t.local), (0, None));
+        let at = |a: &str, ifs: &[Iface]| -> Vec<(u32, Option<IpAddr>)> {
+            pinned(a.parse().unwrap(), ifs)
+                .iter()
+                .map(|t| (t.ifindex, t.local))
+                .collect()
+        };
+        let ip = |s: &str| Some(s.parse().unwrap());
+        let one = [tb_iface()];
+        assert_eq!(at("169.254.10.1:1", &one), [(7, ip("169.254.10.2"))]);
+        assert_eq!(at("10.0.0.2:1", &one), [(0, None)]);
+        // A second cable: it may be on either.
+        let mut eth = Iface::new("Ethernet");
+        eth.index = 9;
+        eth.addrs = vec![IfAddr {
+            ip: "169.254.77.7".parse().unwrap(),
+            prefix: 16,
+        }];
+        let two = [tb_iface(), eth];
+        assert_eq!(
+            at("169.254.200.1:1", &two),
+            [(7, ip("169.254.10.2")), (9, ip("169.254.77.7"))]
+        );
+        let mut ts = pinned("169.254.200.1:1".parse().unwrap(), &two);
+        order(&mut ts);
+        assert_eq!(ts.len(), 2, "same address, two cables");
+        // Our own address needs no cable.
+        assert_eq!(at("169.254.77.7:1", &two), [(0, None)]);
     }
 
     #[test]
@@ -301,9 +394,9 @@ mod tests {
             7,
         ));
         let mut ts = vec![
-            target_for("169.254.10.1:46702".parse().unwrap(), &[tb_iface()]),
+            pinned("169.254.10.1:46702".parse().unwrap(), &[tb_iface()])[0],
             Target::unbound("169.254.10.1:46702".parse().unwrap()),
-            target_for(v6, &[]),
+            pinned(v6, &[])[0],
         ];
         order(&mut ts);
         assert_eq!(ts.len(), 2, "duplicate address dropped");

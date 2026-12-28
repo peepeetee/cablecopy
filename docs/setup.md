@@ -35,10 +35,10 @@ macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
    PowerShell it would run. The manual equivalent, in an admin PowerShell:
 
    ```powershell
-   New-NetFirewallRule -DisplayName cablecopy -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/30,172.16.67.0/30,10.67.67.0/30 -Action Allow
-   New-NetFirewallRule -DisplayName cablecopy-discovery -Direction Inbound -Protocol UDP -LocalPort 46703 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/30,172.16.67.0/30,10.67.67.0/30 -Action Allow
-   New-NetFirewallRule -DisplayName cablecopy-web -Direction Inbound -Protocol TCP -LocalPort 46704 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/30,172.16.67.0/30,10.67.67.0/30 -Action Allow
-   New-NetFirewallRule -DisplayName cablecopy-web-80 -Direction Inbound -Protocol TCP -LocalPort 80 -Program C:\path\to\cablecopy.exe -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/30,172.16.67.0/30,10.67.67.0/30 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-discovery -Direction Inbound -Protocol UDP -LocalPort 46703 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-web -Direction Inbound -Protocol TCP -LocalPort 46704 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-web-80 -Direction Inbound -Protocol TCP -LocalPort 80 -Program C:\path\to\cablecopy.exe -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
    ```
 
 ## Linux

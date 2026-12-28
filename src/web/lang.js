@@ -1,6 +1,7 @@
-// The language of the pages, before their own scripts: Traditional Chinese
-// for every Chinese locale (zh-CN, zh-TW, zh-HK, yue, ...), else English.
-// English is the key: what has no entry in zh-hant.json stays English.
+// The language of the pages, before their own scripts: Chinese for every
+// Chinese locale (zh-CN, zh-TW, zh-HK, yue, ...), written in Traditional
+// characters for all of them, else English.
+// English is the key: what has no entry in zh.json stays English.
 //   L('Sent {0} files', n)  a text of the page
 //   LM(s)                   a message made by the program, matched by pattern
 var L, LM, LOCALE;

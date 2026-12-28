@@ -1441,7 +1441,7 @@ fn parse_paths(out: &str) -> Vec<String> {
 }
 
 /// File dialog commands to try in order (the next one only if the previous
-/// cannot be started). `zh`: the title in Traditional Chinese.
+/// cannot be started). `zh`: the title in Chinese.
 fn dialog_cmds(folder: bool, zh: bool) -> Vec<Vec<String>> {
     let title = match (folder, zh) {
         (true, false) => "Choose folders to send",

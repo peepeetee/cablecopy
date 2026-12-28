@@ -138,7 +138,7 @@ width:
 - Windows serving: `cablecopy setup` adds the inbound rules for TCP 46704
   and 80 (link-local peers only; 80 only for the cablecopy.exe that ran setup); `doctor` checks it.
 
-The page is in Traditional Chinese when the browser prefers Chinese (any `zh`
+The page is in Chinese when the browser prefers Chinese (any `zh`
 locale), else in English.
 
 ## What needs cablecopy on both computers

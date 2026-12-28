@@ -30,7 +30,7 @@ and macOS (arm64) as downloadable artifacts.
 ## Texts and languages
 
 English is written in place, as `L('...')` in the scripts of the pages.
-`src/web/zh-hant.json` has the Traditional Chinese: `ui` for texts of the pages,
+`src/web/zh.json` has the Chinese: `ui` for texts of the pages,
 `msg` for messages made in Rust (`{0}` stands for any text). A text without an
 entry stays English on the page. A test fails when a page's text has no entry,
 or an entry's text is gone. A new Rust message is not caught: add it to `msg`.

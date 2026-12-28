@@ -2,7 +2,7 @@
 
 `cablecopy app` (or `cablecopy` with no command, e.g. a double-click on Windows)
 opens a window in your default browser, served only to this computer
-(127.0.0.1, a random port and a random access token). It is in Traditional Chinese
+(127.0.0.1, a random port and a random access token). It is in Chinese
 when the browser prefers Chinese (any `zh` locale), else in English.
 
 ![cablecopy app: a paired Windows PC on the cable, an 8 GiB encrypted send in progress](app.png)

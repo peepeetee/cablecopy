@@ -2497,14 +2497,14 @@ const CSS: &str = include_str!("web/share.css");
 const JS: &str = include_str!("web/share.js");
 const ICONS: &str = include_str!("web/icons.svg");
 const LANG_JS: &str = include_str!("web/lang.js");
-/// Traditional Chinese for the pages here and the app's: "ui" has the texts
+/// Chinese for the pages here and the app's: "ui" has the texts
 /// in the HTML and scripts, "msg" those made in Rust ({0}: any text).
-const ZH_HANT: &str = include_str!("web/zh-hant.json");
+const ZH: &str = include_str!("web/zh.json");
 
 /// The script that puts a page in the browser's language.
 pub fn lang_js() -> String {
     // Safe inside <script>, like BOOT.
-    LANG_JS.replace("{{ZH}}", &ZH_HANT.replace('<', "\\u003c"))
+    LANG_JS.replace("{{ZH}}", &ZH.replace('<', "\\u003c"))
 }
 
 #[cfg(test)]
@@ -2559,12 +2559,12 @@ mod tests {
         out
     }
 
-    /// Every text of the pages has a Traditional Chinese one, and nothing in
+    /// Every text of the pages has a Chinese one, and nothing in
     /// the list is left over from a text that has changed.
     #[test]
-    fn traditional_chinese_is_complete() {
+    fn chinese_is_complete() {
         let app = include_str!("app.html");
-        let zh: serde_json::Value = serde_json::from_str(ZH_HANT).unwrap();
+        let zh: serde_json::Value = serde_json::from_str(ZH).unwrap();
         let sec = |n: &str| zh[n].as_object().unwrap().clone();
         let (ui, msg) = (sec("ui"), sec("msg"));
 
@@ -2576,7 +2576,7 @@ mod tests {
         let missing: Vec<_> = used.iter().filter(|k| !ui.contains_key(*k)).collect();
         assert!(
             missing.is_empty(),
-            "add to \"ui\" in src/web/zh-hant.json: {missing:#?}"
+            "add to \"ui\" in src/web/zh.json: {missing:#?}"
         );
         let stale: Vec<_> = ui.keys().filter(|k| !used.contains(*k)).collect();
         assert!(

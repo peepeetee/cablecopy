@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## v0.7.0
 
 - Share page: one large choice between loose files and one .zip, at the top of the page. The same choice opens for a folder and for selected items, so a selection can now be fetched with a command too. The page remembers it.
 - Share page: the command is one short line, and shows two progress bars: the whole download, with speed and time left, and the current file.
@@ -12,6 +12,8 @@
 - Two share pages on one computer, both with a key, no longer sign each other's visitors out.
 - A computer whose address just changed (as when `--dhcp` starts) is no longer named twice.
 - `--dhcp`: when it uses another range than `192.168.67.x`, it says that the range is in use, not that one address.
+- The short command runs a small script that the sharing computer sends over plain `http`. That is fine on a direct cable; on a shared network, somebody could change it on the way.
+- No protocol change: v0.7.0 works with v0.6.x and older machines, down to v0.2.x.
 
 ## v0.6.0
 

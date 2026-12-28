@@ -274,7 +274,10 @@ pub fn free_port(
 ) -> Result<u16, String> {
     let mut why = String::new();
     for &port in ports {
-        let taken = addrs(port).into_iter().find_map(|(a, i)| {
+        // IPv4 first: the better address for a message.
+        let mut all = addrs(port);
+        all.sort_by_key(|(a, _)| a.is_ipv6());
+        let taken = all.into_iter().find_map(|(a, i)| {
             let e = listen(a, i).err()?;
             // Anything else is about the address, not the port. Windows
             // refuses the ports it keeps for itself (Hyper-V has some).

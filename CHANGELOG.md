@@ -9,6 +9,7 @@
 - Sharing via browser no longer stops with "port 46704 is in use": the app and `cablecopy web` take the next free port, up to 46713. The addresses, the QR codes and the copy-paste command have the port that is used.
 - The app has a "Port" field to choose the port yourself, also while sharing. It is kept until the app is closed. A chosen port that is taken is refused with a message, not replaced; `cablecopy web --port` does the same now.
 - On Windows, run `cablecopy setup` again: its firewall rules now cover ports 46704 to 46713, and any other port you choose for this program (cable only, as before). Until then the app and `cablecopy web` say so when the firewall may block the port.
+- On Windows, `cablecopy setup` also removes firewall rules that block this program. Windows adds them when its firewall question is closed, and they win over the rules that allow.
 - Two share pages on one computer, both with a key, no longer sign each other's visitors out.
 - A computer whose address just changed (as when `--dhcp` starts) is no longer named twice.
 - `--dhcp`: when it uses another range than `192.168.67.x`, it says that the range is in use, not that one address.

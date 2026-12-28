@@ -444,7 +444,7 @@
     "could not query the application firewall": "無法查詢應用程式防火牆",
     "application firewall is on: run `cablecopy setup` (one password dialog) or allow cablecopy when macOS asks": "應用程式防火牆已開啟：請執行 `cablecopy setup`（會要求輸入一次密碼），或在 macOS 詢問時允許 cablecopy",
     "Windows Defender Firewall profiles on: {0}": "已開啟的 Windows Defender 防火牆設定檔數：{0}",
-    "inbound {0} is BLOCKED by {1} (block rules win over allow rules; remove it in wf.msc)": "輸入 {0} 被 {1} 封鎖（封鎖規則優先於允許規則；請在 wf.msc 中移除）",
+    "inbound {0} is BLOCKED by {1} (block rules win over allow rules; `cablecopy setup` removes those for this program)": "輸入 {0} 被 {1} 封鎖（封鎖規則優先於允許規則；執行 `cablecopy setup` 可移除針對本程式的規則）",
     "inbound {0} allowed by {1}": "輸入 {0} 由 {1} 允許",
     "TCP {0} is not allowed for cablecopy, so share page addresses end in :{1}; run `cablecopy setup` once for shorter ones": "cablecopy 未獲准使用 TCP {0}，因此分享頁面的網址會以 :{1} 結尾；執行一次 `cablecopy setup` 即可使用較短的網址",
     "no firewall rule allows inbound {0} for cablecopy (the USB4 link is usually classed as a Public network)": "沒有防火牆規則允許 cablecopy 的輸入 {0}（USB4 連線通常被歸類為公用網路）",

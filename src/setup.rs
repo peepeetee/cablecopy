@@ -148,6 +148,17 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
         s += "Write-Output 'note: the USB4 network profile was left as is (Set-NetConnectionProfile -NetworkCategory Public to revert)'\n";
         return s;
     }
+    // Windows makes these when its question about a program is closed or not
+    // seen, and they win over every rule that allows.
+    s += &format!(
+        "Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction SilentlyContinue | Where-Object {{\n\
+           [Environment]::ExpandEnvironmentVariables(($_ | Get-NetFirewallApplicationFilter).Program) -eq {}\n\
+         }} | ForEach-Object {{\n\
+           $_ | Remove-NetFirewallRule\n\
+           Write-Output (\"removed firewall rule '\" + $_.DisplayName + \"', which blocked this program\")\n\
+         }}\n",
+        ps_quote(exe)
+    );
     let remote = REMOTE_SCOPE
         .split(',')
         .map(ps_quote)
@@ -873,6 +884,7 @@ mod tests {
         assert!(s.contains(
             "-LocalPort Any -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
+        assert!(s.contains("-Action Block") && !s.contains("-Action Block -Protocol"));
         assert!(s.contains("-NetworkCategory Private"));
         assert!(!s.contains("InterfaceMetric"));
         let u = windows_script(46702, EXE, true, &[]);

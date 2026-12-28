@@ -110,7 +110,12 @@ jobs:
           Wait-For 'its page answers' { (Invoke-WebRequest http://192.168.67.1:46705/ -SkipHttpErrorCheck).Content -match 'cablecopy' }
           Wait-For 'the firewall is mentioned' { Select-String -Quiet 'firewall may block port 46705' log2 }
           $q.Kill()
+          # As Windows adds it when its question is closed.
+          New-NetFirewallRule -DisplayName closed -Direction Inbound -Action Block -Program "$PWD\target\debug\cablecopy.exe" | Out-Null
+          New-NetFirewallRule -DisplayName other -Direction Inbound -Action Block -Program "$PWD\other.exe" | Out-Null
           target\debug\cablecopy.exe setup
+          if (Get-NetFirewallRule -DisplayName closed -ErrorAction Ignore) { throw 'the block rule is still there' }
+          Remove-NetFirewallRule -DisplayName other
           foreach ($port in 46705, 50123) {
             $more = if ($port -eq 50123) { '--port 50123' }
             $q = Share-Again "log$port" $more

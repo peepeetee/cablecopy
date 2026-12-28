@@ -291,19 +291,6 @@ $('seldl').addEventListener('click', function () { dlOpen(Array.from(sel)); });
 /* ---------- downloading folders and selections: loose files or a .zip ---------- */
 var PHONE = /iPhone|iPad|Android/i.test(navigator.userAgent);
 var OS = /Win/i.test(navigator.userAgent) ? 'windows' : /Mac/i.test(navigator.userAgent) ? 'mac' : 'linux';
-// The commands run with the folder to save to in $d, from one of the PICK
-// lines: a page on plain http cannot open a folder window, a command can.
-// Nothing chosen: nothing is downloaded. tests/web.rs runs all of these.
-var PICK = {
-  windows: "$d='';Add-Type -AssemblyName System.Windows.Forms;$b=New-Object System.Windows.Forms.FolderBrowserDialog;$b.Description='{TITLE}';if($b.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq 'OK'){$d=$b.SelectedPath};",
-  mac: "d=$(osascript -e activate -e 'POSIX path of (choose folder with prompt \"{TITLE}\")') && ",
-  linux: "d=$(if command -v zenity >/dev/null; then zenity --file-selection --directory --title='{TITLE}'; elif command -v kdialog >/dev/null; then kdialog --title '{TITLE}' --getexistingdirectory .; else pwd; fi) && "
-};
-var PSHERE = "$d=$PWD.ProviderPath;";
-// Windows PowerShell: file by file, because Windows' own tar skips names that
-// are not in the system's code page. What is there already (same size and
-// time) is left alone, so running it again continues.
-var PS = "if($d){$u='{ORIGIN}';$w=New-Object Net.WebClient;$w.Proxy=$null;$w.Encoding=[Text.Encoding]::UTF8;$e=[DateTime]'1970-01-01';foreach($f in ($w.DownloadString($u+'{LIST}')|ConvertFrom-Json).files){$p=[IO.Path]::Combine($d,$f.n);if($f.d){[void][IO.Directory]::CreateDirectory($p);continue};$i=[IO.FileInfo]$p;if($i.Exists -and $i.Length -eq $f.s -and [Math]::Abs(($i.LastWriteTimeUtc-$e).TotalSeconds-$f.m) -lt 3){continue};$f.n;$w.DownloadFile($u+$f.u+'{KEY}',$p);$i.LastWriteTimeUtc=$e.AddSeconds($f.m)}}";
 // Two choices, remembered: loose files or one .zip, and whether the command
 // asks for the folder (else it saves where the terminal is).
 var kind = PHONE ? 'zip' : 'loose', ask = true;
@@ -325,11 +312,14 @@ function target(names) {
 // Encoded, so there is nothing in it that a shell would treat specially.
 function encSh(s) { return encodeURIComponent(s).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
 function url(t, sub, all) { return (t.path.length ? '/' + sub + '/' + t.path.map(encSh).join('/') : all) + t.q; }
-function withKey(u) { return u + (KEYQ && u.indexOf('?') >= 0 ? '&' + KEYQ.slice(1) : KEYQ); }
+// A short line that fetches a script from this page's server and runs it
+// (get.ps1, get.sh): it opens a folder window, which a page on plain http
+// cannot, and shows the progress of the whole download.
 function command(t) {
-  var pick = ask ? PICK[OS].split('{TITLE}').join(L('Choose where to save')) : '';
-  return OS === 'windows' ? (pick || PSHERE) + PS.replace('{ORIGIN}', location.origin).replace('{LIST}', withKey(url(t, 'api/files', '/api/files'))).replace('{KEY}', KEYQ)
-    : pick + "curl -f '" + location.origin + withKey(url(t, 't', '/all.tar')) + "' | tar -xf -" + (pick ? ' -C "$d"' : '');
+  var u = location.origin + (OS === 'windows' ? '/ps' : '/sh') + t.path.map(function (s) { return '/' + encSh(s); }).join('');
+  var q = [t.q.slice(1), ask ? '' : 'here', KEYQ.slice(1)].filter(Boolean).join('&');
+  if (q) u = "'" + u + '?' + q + "'";
+  return OS === 'windows' ? 'irm ' + u + ' | iex' : 'curl -fsS ' + u + ' | sh';
 }
 function how() {
   if (!ask) return OS === 'windows' ? L('Open PowerShell in the folder to save to, and run it.') : L('Open a terminal in the folder to save to, and run it.');

@@ -114,15 +114,20 @@ width:
 - **Loose files or one .zip**: the choice at the top of the page, for everything
   in the folder shown. The download button of a folder, and of a selection,
   opens the same choice. The page remembers it.
-  - *Loose files* are fetched with a command to run on the other computer. It
-    opens the system's folder window to ask where to save, then runs
-    `curl -f 'http://169.254.10.1/t/Photos' | tar -xf - -C FOLDER`. With "Ask
-    where to save" unticked, or on Linux without zenity and kdialog, it saves
-    into the folder the terminal is in. It keeps the subfolders and needs no
-    space for an archive, but starts over if it is interrupted. On Windows it is
-    a PowerShell command that fetches file by file and, run again, skips the
-    files it has finished. Both replace other files of the same name. Or the
+  - *Loose files* are fetched with a command to run on the other computer:
+    `irm http://169.254.10.1/ps/Photos | iex` in PowerShell on Windows,
+    `curl -fsS http://169.254.10.1/sh/Photos | sh` elsewhere. It opens the
+    system's folder window to ask where to save, then shows one progress bar
+    for the whole download, with the speed and the time left. With "Ask where
+    to save" unticked, or on Linux without zenity and kdialog, it saves into
+    the folder the terminal is in. Subfolders are kept, no space for an archive
+    is needed, and other files of the same name are replaced. On Windows, run
+    again, it skips the files it has finished; elsewhere it starts over. Or the
     page downloads the files one by one, without the subfolders.
+  - The command runs a short script (`src/web/get.ps1`, `get.sh`) that comes
+    over plain HTTP, like the page itself. On a direct cable only the other
+    computer can send it. On a shared network somebody there could change it on
+    the way; `curl -f 'http://ADDRESS/t/Photos' | tar -xf -` runs nothing.
   - *One .zip* has an exact `Content-Length`, so the browser shows its progress.
   - `?n=NAME` (repeated) picks items in a folder: `/z/Photos?n=a&n=b`, and the
     same for `/t/`, `/api/files/`, `/all.zip` and `/all.tar`. A selection too

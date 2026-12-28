@@ -953,55 +953,40 @@ fn paste_command_fetches_a_folder() {
     fs::write(src.join("deeper/ファイル '1' [2] & 50%.txt"), b"name").unwrap();
     fs::create_dir(src.join("nothing")).unwrap();
     let out = tempfile::TempDir::new().unwrap();
-    // The commands as the page has them. `pick`: the folder window's answer
-    // (Some("") is Cancel), None saves where the terminal is.
-    let js = include_str!("../src/web/share.js");
-    let js_str = |start: &str| {
-        let l = js.lines().find_map(|l| l.trim().strip_prefix(start));
-        let l = l.unwrap().trim_end_matches([',', ';']);
-        serde_json::from_str::<String>(l).unwrap()
-    };
+    // `pick`: the folder window's answer (Some("") is Cancel), None saves
+    // where the terminal is. The window itself is only stood in for.
     let bin = f.dir.path().join("bin");
     let run_in = |cwd: &std::path::Path, pick: Option<&std::path::Path>| {
+        let what = format!(
+            "share/sub?k={}{}",
+            f.key,
+            if pick.is_some() { "" } else { "&here" }
+        );
         let mut c = if cfg!(windows) {
-            // The window itself cannot be answered here, only what follows it.
-            let d = match pick {
-                Some(p) => format!("$d='{}';", p.display()),
-                None => js_str("var PSHERE = "),
-            };
-            let cmd = js_str("var PS = ")
-                .replace("{ORIGIN}", &format!("http://{}", f.addr))
-                .replace("{LIST}", &format!("/api/files/share/sub?k={}", f.key))
-                .replace("{KEY}", &format!("?k={}", f.key));
             let mut c = std::process::Command::new("powershell");
-            c.args(["-NoProfile", "-Command", &(d + &cmd)]);
+            let cmd = format!("irm 'http://{}/ps/{what}' | iex", f.addr);
+            c.args(["-NoProfile", "-Command", &cmd]);
             c
         } else {
-            let url = format!("http://{}/t/share/sub?k={}", f.addr, f.key);
-            let mut cmd = format!("curl -f '{url}' | tar -xf -");
-            let mut c = std::process::Command::new("sh");
-            if let Some(p) = pick {
-                let mac = cfg!(target_os = "macos");
-                let (os, tool) = if mac {
-                    ("mac: ", "osascript")
-                } else {
-                    ("linux: ", "zenity")
-                };
-                cmd = js_str(os).replace("{TITLE}", "Choose") + &cmd + " -C \"$d\"";
-                // Stands in for the system's folder window.
-                fs::create_dir_all(&bin).unwrap();
-                let fake = format!("#!/bin/sh\n[ -n '{0}' ] && echo '{0}'\n", p.display());
-                fs::write(bin.join(tool), fake).unwrap();
+            fs::create_dir_all(&bin).unwrap();
+            let p = pick.map_or(String::new(), |p| p.display().to_string());
+            for (tool, text) in [
+                ("osascript", format!("[ -n '{p}' ] && echo '{p}'")),
+                ("zenity", format!("[ -n '{p}' ] && echo '{p}'")),
+            ] {
+                fs::write(bin.join(tool), format!("#!/bin/sh\n{text}\n")).unwrap();
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     let x = fs::Permissions::from_mode(0o755);
                     fs::set_permissions(bin.join(tool), x).unwrap();
                 }
-                let path = std::env::var("PATH").unwrap();
-                c.env("PATH", format!("{}:{path}", bin.display()));
             }
-            c.arg("-c").arg(cmd);
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c")
+                .arg(format!("curl -fsS 'http://{}/sh/{what}' | sh", f.addr));
+            let path = std::env::var("PATH").unwrap();
+            c.env("PATH", format!("{}:{path}", bin.display()));
             c
         };
         c.current_dir(cwd).env("NO_PROXY", "*").output().unwrap()
@@ -1011,7 +996,7 @@ fn paste_command_fetches_a_folder() {
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(o.status.success(), "{err}");
         assert!(!cfg!(windows) || err.is_empty(), "{err}");
-        String::from_utf8_lossy(&o.stdout).lines().count()
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
     let check = || {
         for n in [
@@ -1032,19 +1017,27 @@ fn paste_command_fetches_a_folder() {
     let again = run();
     check();
     if cfg!(windows) {
-        assert_eq!((n, again), (4, 1), "files fetched");
+        assert!(n.starts_with("Downloaded 4 files to "), "{n}");
+        assert!(again.starts_with("Downloaded 1 files to "), "{again}");
+        assert!(again.ends_with(" (3 were already there)"), "{again}");
+    } else {
+        assert!(n.starts_with("Downloaded to "), "{n}");
     }
     // Saved into the folder chosen, not where the terminal is.
-    let cwd = tempfile::TempDir::new().unwrap();
-    let to = cwd.path().join("my place");
-    fs::create_dir(&to).unwrap();
-    let o = run_in(cwd.path(), Some(&to));
-    assert!(o.status.success(), "{o:?}");
-    assert!(to.join("sub/deeper/r.bin").is_file());
-    assert!(!cwd.path().join("sub").exists());
-    // Cancel: nothing is downloaded.
-    run_in(cwd.path(), Some(std::path::Path::new("")));
-    assert_eq!(fs::read_dir(cwd.path()).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        let cwd = tempfile::TempDir::new().unwrap();
+        let to = cwd.path().join("my place");
+        fs::create_dir(&to).unwrap();
+        let o = run_in(cwd.path(), Some(&to));
+        assert!(o.status.success(), "{o:?}");
+        assert!(to.join("sub/deeper/r.bin").is_file());
+        assert!(!cwd.path().join("sub").exists());
+        // Cancel: nothing is downloaded.
+        let o = run_in(cwd.path(), Some(std::path::Path::new("")));
+        assert!(!o.status.success());
+        assert_eq!(fs::read_dir(cwd.path()).unwrap().count(), 1);
+    }
     let mut c = Conn::new(&f.addr);
     let cookie = login(&mut c, &f.key);
     let ck = [("Cookie", cookie.as_str())];
@@ -1074,5 +1067,18 @@ fn paste_command_fetches_a_folder() {
         assert_eq!(r.code, 404, "{bad}");
     }
     assert_eq!(c.req("GET", "/t/share/nope", &ck, b"").code, 404);
+    for kind in ["ps", "sh"] {
+        let u = format!("/{kind}/share/sub");
+        assert_eq!(c.req("GET", &u, &[], b"").code, 401);
+        assert_eq!(c.req("GET", &format!("/{kind}/nope"), &ck, b"").code, 404);
+        // A host that is not one stays out of the script.
+        let mut s = TcpStream::connect(&f.addr).unwrap();
+        write!(s, "GET {u}?k={} HTTP/1.0\r\nHost: x';evil;'\r\n\r\n", f.key).unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with("HTTP/1.1 400"), "{got}");
+    }
+    let r = c.req("GET", "/api/progress?id=none", &ck, b"");
+    assert_eq!((r.code, r.body.len()), (200, 0));
     assert_eq!(c.req("GET", "/t/share/sub", &[], b"").code, 401);
 }

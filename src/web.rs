@@ -64,6 +64,8 @@ pub struct WebConfig {
 
 /// One download or upload in flight.
 pub struct Xfer {
+    /// Chosen by the script that downloads, to ask how far it is.
+    id: String,
     pub name: String,
     pub peer: String,
     pub upload: bool,
@@ -1096,7 +1098,10 @@ impl WebServer {
         if !self.authed(req) && !ctx.open {
             match req.q("k").map(|k| self.try_key(k)) {
                 Some(Ok(())) => {
-                    self.log(format!("browser at {peer} entered the key"));
+                    // Not for each file the copy-paste command asks for.
+                    if page {
+                        self.log(format!("browser at {peer} entered the key"));
+                    }
                     ctx.set_cookie = Some(format!(
                         "{}={}; Path=/; HttpOnly; SameSite=Strict",
                         self.cookie, self.token
@@ -1155,6 +1160,7 @@ impl WebServer {
                     self.api_ls(w, &ctx, (!rest.is_empty()).then_some(rest))
                 }
                 Some("files") => self.api_files(req, w, &ctx, &segs[2..]),
+                Some("progress") => self.progress(req, w, &ctx),
                 Some("upload") => self.upload_status(req, w, &ctx),
                 _ => self.text(w, &ctx, 404, "not found"),
             },
@@ -1164,6 +1170,8 @@ impl WebServer {
                 self.send_archive(req, w, &ctx, Some(&segs[1..]), Archive::Zip)
             }
             ("GET" | "HEAD", "all.zip") => self.send_archive(req, w, &ctx, None, Archive::Zip),
+            ("GET" | "HEAD", "ps") => self.script(req, w, &ctx, &segs[1..], PS1),
+            ("GET" | "HEAD", "sh") => self.script(req, w, &ctx, &segs[1..], SH),
             ("GET" | "HEAD", "t") => {
                 self.send_archive(req, w, &ctx, Some(&segs[1..]), Archive::Tar)
             }
@@ -1382,7 +1390,7 @@ impl WebServer {
         } else {
             name.to_string()
         };
-        let t = self.track(label, ctx.peer, false, len);
+        let t = self.track("", label, ctx.peer, false, len);
         let mut buf = vec![0u8; IO_BUF];
         let mut left = len;
         let r = (|| -> io::Result<()> {
@@ -1405,8 +1413,9 @@ impl WebServer {
         r.map(|_| ctx.keep)
     }
 
-    fn track(&self, name: String, peer: &str, upload: bool, total: u64) -> Tracked<'_> {
+    fn track(&self, id: &str, name: String, peer: &str, upload: bool, total: u64) -> Tracked<'_> {
         let x = Arc::new(Xfer {
+            id: id.to_string(),
             name,
             peer: peer.to_string(),
             upload,
@@ -1567,6 +1576,102 @@ impl WebServer {
         )
     }
 
+    /// `GET /ps/ROOT/SUB...` and `/sh/...`, for `irm URL | iex` and
+    /// `curl URL | sh`: a script that downloads that folder. `n=` as for
+    /// archives; `here`: do not ask for the folder to save to.
+    fn script(
+        &self,
+        req: &Req,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        segs: &[String],
+        tpl: &str,
+    ) -> io::Result<bool> {
+        // It ends up in the script, so nothing but a host and a port.
+        let host = req.header("host").unwrap_or("");
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+        if host.is_empty() || !host.chars().all(plain) {
+            return self.text(w, ctx, 400, "bad host");
+        }
+        match self.entries(req, (!segs.is_empty()).then_some(segs)) {
+            None => return self.text(w, ctx, 404, "not found"),
+            Some(Err(e)) => return self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
+            Some(Ok(_)) => {}
+        }
+        let get = |k: &'static str| req.query.iter().filter(move |(q, _)| q == k);
+        let key = get("k").next().map(|(_, v)| format!("k={}", pct_encode(v)));
+        let mut q: Vec<String> = get("n")
+            .map(|(_, v)| format!("n={}", pct_encode(v)))
+            .collect();
+        q.extend(key.clone());
+        let q = q.join("&");
+        let path: String = segs.iter().map(|s| format!("/{}", pct_encode(s))).collect();
+        let origin = format!("http://{host}");
+        let tar = if segs.is_empty() {
+            "/all.tar".into()
+        } else {
+            format!("/t{path}")
+        };
+        let key = key.unwrap_or_default();
+        let ask = get("here").next().is_none();
+        let body = fill(
+            tpl,
+            &[
+                (
+                    "ASK",
+                    if tpl == PS1 {
+                        ["$false", "$true"]
+                    } else {
+                        ["0", "1"]
+                    }[ask as usize],
+                ),
+                ("LIST", &format!("{origin}/api/files{path}?{q}")),
+                ("TAR", &format!("{origin}{tar}?{q}&id=")),
+                ("PROGRESS", &format!("{origin}/api/progress?{key}&id=")),
+                ("ORIGIN", &origin),
+                (
+                    "KEY",
+                    &if key.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("?{key}")
+                    },
+                ),
+            ],
+        );
+        let no_store = [("Cache-Control", "no-store".into())];
+        self.respond(
+            w,
+            ctx,
+            200,
+            "text/plain; charset=utf-8",
+            body.as_bytes(),
+            &no_store,
+        )
+    }
+
+    /// `GET /api/progress?id=ID`: a line for the terminal about that download
+    /// (`id=` on `/t/`), empty when it is not running.
+    fn progress(&self, req: &Req, w: &mut TcpStream, ctx: &Ctx) -> io::Result<bool> {
+        let id = req.query.iter().find(|(k, _)| k == "id");
+        let id = id.map_or("", |(_, v)| v.as_str());
+        let mut x = self.active().into_iter();
+        let x = x.rfind(|x| !id.is_empty() && x.id == id);
+        let line = x.map_or(String::new(), |x| {
+            let done = x.done.load(Ordering::Relaxed);
+            progress_line(done, x.total, x.start.elapsed().as_secs_f64())
+        });
+        let no_store = [("Cache-Control", "no-store".into())];
+        self.respond(
+            w,
+            ctx,
+            200,
+            "text/plain; charset=utf-8",
+            line.as_bytes(),
+            &no_store,
+        )
+    }
+
     fn send_archive(
         &self,
         req: &Req,
@@ -1578,7 +1683,11 @@ impl WebServer {
         match self.entries(req, segs) {
             None => self.text(w, ctx, 404, "not found"),
             Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
-            Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, kind),
+            Some(Ok((es, name))) => {
+                let id = req.query.iter().find(|(k, _)| k == "id");
+                let id = id.map_or("", |(_, v)| v.as_str());
+                self.stream_archive(w, ctx, &es, &name, kind, id)
+            }
         }
     }
 
@@ -1589,6 +1698,7 @@ impl WebServer {
         entries: &[ZipEntry],
         name: &str,
         kind: Archive,
+        id: &str,
     ) -> io::Result<bool> {
         let (len, ctype, ext) = match kind {
             Archive::Zip => (zip_len(entries), "application/zip", ".zip"),
@@ -1609,7 +1719,7 @@ impl WebServer {
             Archive::Zip => format!("{name}.zip"),
             Archive::Tar => name.to_string(),
         };
-        let t = self.track(format!("{shown} ({files} files)"), ctx.peer, false, len);
+        let t = self.track(id, format!("{shown} ({files} files)"), ctx.peer, false, len);
         let r = {
             let mut out = BufWriter::with_capacity(
                 IO_BUF,
@@ -1734,7 +1844,7 @@ impl WebServer {
             w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
         let total = chunk.map_or(len, |c| c.2);
-        let t = self.track(rel.to_string(), ctx.peer, true, total);
+        let t = self.track("", rel.to_string(), ctx.peer, true, total);
         if let Some((a, ..)) = chunk {
             t.x.done.store(a, Ordering::Relaxed);
         }
@@ -2340,7 +2450,7 @@ impl WebServer {
         match self.picked(&base, names) {
             None => self.text(w, ctx, 404, "not found"),
             Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
-            Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, Archive::Zip),
+            Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, Archive::Zip, ""),
         }
     }
 }
@@ -2502,6 +2612,41 @@ fn app_run(name: &str) -> String {
 
 /// Replace `{{NAME}}` in a template in one pass (values are never
 /// scanned again, so a file named `{{BOOT}}` stays a file name).
+/// `[#####-----]  45%  17.5 of 39.0 GiB  9.80 Gb/s  2 min left`; the script for
+/// Windows draws the same.
+fn progress_line(done: u64, total: u64, secs: f64) -> String {
+    let share = if total == 0 {
+        1.0
+    } else {
+        (done as f64 / total as f64).min(1.0)
+    };
+    let (unit, div) = if total >= 1 << 30 {
+        ("GiB", 1u64 << 30)
+    } else {
+        ("MiB", 1 << 20)
+    };
+    let full = (24.0 * share) as usize;
+    let mut s = format!(
+        "[{}{}] {:3}%  {:.1} of {:.1} {unit}  {:.2} Gb/s",
+        "#".repeat(full),
+        "-".repeat(24 - full),
+        (100.0 * share) as u32,
+        done as f64 / div as f64,
+        total as f64 / div as f64,
+        gbps(done, secs)
+    );
+    if done > 0 {
+        let left = (total.saturating_sub(done)) as f64 * secs / done as f64;
+        let (h, m) = ((left / 3600.0) as u64, (left % 3600.0 / 60.0) as u64);
+        s += &match left {
+            l if l >= 3600.0 => format!("  {h} h {m} min left"),
+            l if l >= 60.0 => format!("  {} min left", (l / 60.0).ceil()),
+            l => format!("  {} s left", l.ceil()),
+        };
+    }
+    s
+}
+
 fn fill(tpl: &str, vals: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(tpl.len() + vals.iter().map(|v| v.1.len()).sum::<usize>());
     let mut rest = tpl;
@@ -2532,6 +2677,9 @@ const KEY_HTML: &str = include_str!("web/key.html");
 const CSS: &str = include_str!("web/share.css");
 const JS: &str = include_str!("web/share.js");
 const ICONS: &str = include_str!("web/icons.svg");
+/// What the copy-paste command runs, on Windows and elsewhere.
+const PS1: &str = include_str!("web/get.ps1");
+const SH: &str = include_str!("web/get.sh");
 const LANG_JS: &str = include_str!("web/lang.js");
 /// Chinese for the pages here and the app's: "ui" has the texts
 /// in the HTML and scripts, "msg" those made in Rust ({0}: any text).
@@ -2720,6 +2868,19 @@ mod tests {
         assert_eq!(p("bytes=-"), Full);
         assert_eq!(parse_range(Some("bytes=0-"), 0), Unsatisfiable);
         assert_eq!(parse_range(Some("bytes=-1"), 0), Unsatisfiable);
+    }
+
+    #[test]
+    fn progress_lines() {
+        let l = progress_line(5 << 30, 20 << 30, 10.0);
+        assert_eq!(
+            l,
+            "[######------------------]  25%  5.0 of 20.0 GiB  4.29 Gb/s  30 s left"
+        );
+        let l = progress_line(1 << 30, 400 << 30, 30.0);
+        assert!(l.ends_with("  3 h 19 min left"), "{l}");
+        assert!(progress_line(0, 0, 0.0).contains("100%"));
+        assert!(progress_line(0, 5, 1.0).contains("]   0%  0.0 of 0.0 MiB"));
     }
 
     #[test]

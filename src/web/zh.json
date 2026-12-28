@@ -104,7 +104,6 @@
     "To choose where it is saved, right-click the button and pick “Save link as”.": "若要選擇儲存位置，請在按鈕上按右鍵，選擇「另存連結為」（或「另存連結」）。",
     "With a command": "用指令下載",
     "Zipping {0} — the browser shows the progress": "正在打包 {0}，瀏覽器會顯示進度",
-    "Choose where to save": "選擇儲存位置",
     "Ask where to save": "詢問儲存位置",
     "Paste it into PowerShell. A window asks where to save.": "貼到 PowerShell 中執行，會出現視窗詢問儲存位置。",
     "Paste it into Terminal. A window asks where to save.": "貼到「終端機」中執行，會出現視窗詢問儲存位置。",

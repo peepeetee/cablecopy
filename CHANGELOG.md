@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Share page: the PowerShell command no longer stops with "(404) Not Found" at a file or folder whose name ends with a dot, such as a Mac folder `Acme Inc.`. Windows PowerShell 5.1 drops that dot from an address.
+
 ## v0.7.1
 
 - Share page: files with `:` or `\` in the name, or a line break as in the `Icon` files macOS makes, can be downloaded one by one and as a selection. Before, the page listed them but answered "not found", and the PowerShell command stopped there.

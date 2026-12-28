@@ -1117,7 +1117,16 @@ fn awkward_names_download() {
     let f = start();
     let dir = f.dir.path().join("share/odd");
     fs::create_dir_all(dir.join("x:y")).unwrap();
-    for n in ["a:b.txt", "back\\slash.txt", "what?.txt", "x:y/Icon\r"] {
+    fs::create_dir_all(dir.join("Inc.")).unwrap();
+    let odd = [
+        "Inc./end..",
+        "a:b.txt",
+        "back\\slash.txt",
+        "end ",
+        "what?.txt",
+        "x:y/Icon\r",
+    ];
+    for n in odd {
         fs::write(dir.join(n), n).unwrap();
     }
     let mut c = Conn::new(&f.addr);
@@ -1153,8 +1162,10 @@ fn awkward_names_download() {
     assert_eq!(
         all,
         [
+            "odd/Inc_/end__",
             "odd/a_b.txt",
             "odd/back_slash.txt",
+            "odd/end_",
             "odd/what_.txt",
             "odd/x_y/Icon_"
         ]
@@ -1172,6 +1183,21 @@ fn awkward_names_download() {
         .unwrap();
     let r = c.req("GET", one["u"].as_str().unwrap(), &ck, b"");
     assert_eq!(r.body, b"a:b.txt");
+    // Every address works, and none has a part that ends with a dot: Windows
+    // PowerShell 5.1 drops those and would stop at "not found".
+    let mut got = vec![];
+    for e in j["files"].as_array().unwrap() {
+        let Some(u) = e["u"].as_str() else { continue };
+        assert!(!u.split('/').any(|p| p.ends_with('.')), "{u}");
+        let r = c.req("GET", u, &ck, b"");
+        assert_eq!(r.code, 200, "{e}");
+        got.push(String::from_utf8(r.body).unwrap());
+    }
+    got.sort();
+    assert_eq!(got, odd);
+    let r = c.req("GET", "/ps/share/odd/Inc%2E", &ck, b"");
+    let script = String::from_utf8(r.body).unwrap();
+    assert!(script.contains("/api/files/share/odd/Inc%2E?win=1"));
 }
 
 /// An upload with a name that cannot be stored here gets another one.

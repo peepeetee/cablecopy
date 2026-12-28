@@ -309,8 +309,9 @@ function target(names) {
   t.long = t.q.length > 6000; // more than fits in an address
   return t;
 }
-// Encoded, so there is nothing in it that a shell would treat specially.
-function encSh(s) { return encodeURIComponent(s).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
+// Encoded, so there is nothing in it that a shell would treat specially, and
+// no dot at the end, which Windows PowerShell would drop.
+function encSh(s) { return encodeURIComponent(s).replace(/[!'()*]|\.(?=\.*$)/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
 function url(t, sub, all) { return (t.path.length ? '/' + sub + '/' + t.path.map(encSh).join('/') : all) + t.q; }
 // A short line that fetches a script from this page's server and runs it
 // (get.ps1, get.sh): it opens a folder window, which a page on plain http

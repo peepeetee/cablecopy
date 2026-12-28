@@ -342,10 +342,14 @@ pub fn parse_range(h: Option<&str>, size: u64) -> Range {
 }
 
 /// Percent-encode everything but RFC 3986 unreserved characters.
+///
+/// Dots at the end are encoded too: Windows PowerShell 5.1 drops them from
+/// each part of an address, and would ask for `Inc` instead of `Inc.`.
 pub fn pct_encode(s: &str) -> String {
+    let kept = s.trim_end_matches('.').len();
     let mut o = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+    for (i, b) in s.bytes().enumerate() {
+        if i < kept && (b.is_ascii_alphanumeric() || b"-._~".contains(&b)) {
             o.push(b as char);
         } else {
             o.push_str(&format!("%{b:02X}"));

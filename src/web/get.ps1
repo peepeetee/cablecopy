@@ -55,7 +55,8 @@
         $left = ($total - $at) / $rate
         $s += if ($left -ge 3600) { '  {0} h {1} min left' -f [Math]::Floor($left / 3600), [Math]::Floor($left % 3600 / 60) } elseif ($left -ge 60) { '  {0} min left' -f [Math]::Ceiling($left / 60) } else { '  {0} s left' -f [Math]::Ceiling($left) }
       }
-      [Console]::Write("`r" + (Fit $s) + "`n`r" + (Fit $second) + "`r")
+      # Not [Console]::Write: it shows "?" for names outside the code page.
+      $Host.UI.Write("`r" + (Fit $s) + "`n`r" + (Fit $second) + "`r")
       [Console]::SetCursorPosition(0, [Math]::Max([Console]::CursorTop - 1, 0))
     }
     # A second thread downloads, so that drawing costs it nothing.
@@ -89,7 +90,7 @@
       $st.stop = $true
       $w.CancelAsync()
       # The first line stays, with how far it got.
-      if ($show) { Draw; [Console]::Write("`n" + (Fit '') + "`r") }
+      if ($show) { Draw; $Host.UI.Write("`n" + (Fit '') + "`r") }
     }
     "Downloaded $($st.n) files to $dir" + $(if ($st.skipped) { " ($($st.skipped) were already there)" })
   } catch {

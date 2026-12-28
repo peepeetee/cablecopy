@@ -116,7 +116,8 @@ width:
   opens the same choice. The page remembers it.
   - *Loose files* are fetched with a command to run on the other computer:
     `irm http://169.254.10.1/ps/Photos | iex` in PowerShell on Windows,
-    `curl -fsS http://169.254.10.1/sh/Photos | sh` elsewhere. It opens the
+    `curl -fsS http://169.254.10.1/sh/Photos | sh` on Mac and Linux. The page
+    shows both, the one for the visitor's system first. It opens the
     system's folder window to ask where to save, then shows two progress
     bars: the whole download, with the speed and the time left, and the file it
     is at. With "Ask where

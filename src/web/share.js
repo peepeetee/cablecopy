@@ -316,21 +316,21 @@ function url(t, sub, all) { return (t.path.length ? '/' + sub + '/' + t.path.map
 // A short line that fetches a script from this page's server and runs it
 // (get.ps1, get.sh): it opens a folder window, which a page on plain http
 // cannot, and shows the progress of the whole download.
-function command(t) {
-  var u = location.origin + (OS === 'windows' ? '/ps' : '/sh') + t.path.map(function (s) { return '/' + encSh(s); }).join('');
+function command(t, win) {
+  var u = location.origin + (win ? '/ps' : '/sh') + t.path.map(function (s) { return '/' + encSh(s); }).join('');
   var q = [t.q.slice(1), ask ? '' : 'here', KEYQ.slice(1)].filter(Boolean).join('&');
   if (q) u = "'" + u + '?' + q + "'";
-  return OS === 'windows' ? 'irm ' + u + ' | iex' : 'curl -fsS ' + u + ' | sh';
+  return win ? 'irm ' + u + ' | iex' : 'curl -fsS ' + u + ' | sh';
 }
-function how() {
-  if (!ask) return OS === 'windows' ? L('Open PowerShell in the folder to save to, and run it.') : L('Open a terminal in the folder to save to, and run it.');
-  return OS === 'windows' ? L('Paste it into PowerShell. A window asks where to save.')
+function how(win) {
+  if (!ask) return win ? L('Open PowerShell in the folder to save to, and run it.') : L('Open a terminal in the folder to save to, and run it.');
+  return win ? L('Paste it into PowerShell. A window asks where to save.')
     : OS === 'mac' ? L('Paste it into Terminal. A window asks where to save.')
-    : L('Paste it into a terminal. A window asks where to save (without zenity or kdialog, it saves into the folder the terminal is in).');
+    : L('Paste it into a terminal. A window asks where to save (on Linux without zenity or kdialog, it saves into the folder the terminal is in).');
 }
 function notes() {
   return [ask ? L('It replaces files of the same name in the folder you choose.') : L('It replaces files of the same name there.'),
-    OS === 'windows' ? L('If it is interrupted, run it again: it skips the files it has finished.') : L('If it is interrupted, run it again: it starts from the beginning.'),
+    L('If it is interrupted, run it again: on Windows it skips the files it has finished, on Mac and Linux it starts from the beginning.'),
     B.key ? L('The command includes the access key.') : ''].filter(Boolean).join(L.sp);
 }
 // The browser's own way to choose the folder, for what is a plain link.
@@ -347,11 +347,22 @@ function chooser(box, title) {
     me[k] = i;
     return el('label', { cls: 'kind' }, [i, el('span', { cls: 'ic' }, [icon(ic)]), el('span', null, [el('b', { text: name }), el('span', { cls: 'small muted', text: text })])]);
   }
-  var hint = el('p', { cls: 'small' }), cmd = el('code', { cls: 'one', tabindex: '0' }), note = el('p', { cls: 'small muted' });
+  var hint = el('span', { cls: 'small' }), note = el('p', { cls: 'small muted' });
+  // Both commands, this computer's first: the address may be opened here to
+  // copy the command for another one.
+  var cmds = [true, false].map(function (win) {
+    var own = win === (OS === 'windows');
+    var hint = el('span'), code = el('code', { cls: 'one', tabindex: '0' });
+    code.addEventListener('scroll', function () { fade(code); }, { passive: true });
+    window.addEventListener('resize', function () { fade(code); });
+    return { win: win, own: own, hint: hint, code: code, box: el('div', { cls: 'sys' }, [
+      el('p', { cls: 'small' }, [el('b', { text: win ? 'Windows' : L('Mac and Linux') }), ' ', hint]),
+      el('div', { cls: 'cmd' }, [code, el('button', { cls: own ? 'btn primary' : 'btn', type: 'button', 'aria-label': L('Copy the command for {0}', win ? 'Windows' : L('Mac and Linux')), onclick: function () { copy(code.textContent, L('Command copied') + KEYNOTE); } }, [icon('copy'), el('span', { text: L('Copy') })])])]) };
+  }).sort(function (a, b) { return b.own - a.own; });
   var askBox = el('input', { type: 'checkbox', onchange: function () { ask = askBox.checked; keep('cablecopy.ask', ask ? '1' : '0'); all(); } });
   var way1 = el('div', { cls: 'way' }, [
     el('p', null, [el('b', { text: L('With a command') }), ' ', hint]),
-    el('div', { cls: 'cmd' }, [cmd, el('button', { cls: 'btn primary', type: 'button', onclick: function () { copy(cmd.textContent, L('Command copied') + KEYNOTE); } }, [icon('copy'), el('span', { text: L('Copy') })])]),
+    cmds[0].box, cmds[1].box,
     el('p', { cls: 'small' }, [el('label', { cls: 'ask' }, [askBox, L('Ask where to save')])]), note]);
   var goText = el('span'), goNote = el('span', { cls: 'small muted' });
   var go = el('button', { cls: 'btn', type: 'button', onclick: function () {
@@ -366,8 +377,6 @@ function chooser(box, title) {
     toast(L('Zipping {0} — the browser shows the progress', t.size));
   } }, [icon('download'), zipText]);
   var zipped = el('div', { cls: 'pane' }, [el('div', { cls: 'way' }, [el('p', null, [zip]), el('p', { cls: 'small muted mouse', text: SAVEAS })])]);
-  cmd.addEventListener('scroll', function () { fade(cmd); }, { passive: true });
-  window.addEventListener('resize', function () { fade(cmd); });
   box.appendChild(el('fieldset', { cls: 'kinds' }, [
     el('legend', { cls: 'sr-only', text: L('Loose files or one .zip') }),
     card('loose', 'folder', L('Loose files'), L('Files and folders as they are, nothing to unpack. Best for big folders.')),
@@ -381,15 +390,18 @@ function chooser(box, title) {
     way1.hidden = PHONE || t.long;
     way1.classList.toggle('first', t.dirs); way2.classList.toggle('first', !t.dirs);
     go.classList.toggle('primary', !t.dirs || way1.hidden);
-    hint.textContent = (t.dirs ? L('Keeps the subfolders.') + L.sp : '') + how();
-    var c = command(t);
-    if (cmd.textContent !== c) { cmd.textContent = c; cmd.scrollLeft = 0; }
+    hint.textContent = t.dirs ? L('Keeps the subfolders.') : '';
+    cmds.forEach(function (c) {
+      var line = command(t, c.win);
+      c.hint.textContent = how(c.win);
+      if (c.code.textContent !== line) { c.code.textContent = line; c.code.scrollLeft = 0; }
+    });
     askBox.checked = ask; note.textContent = notes();
     goText.textContent = L('Download {0}', files(t.files));
     goNote.textContent = t.dirs ? L('All files go to your downloads folder, without the subfolders.') : L('They go to your downloads folder, unless your browser asks for each file.');
     zipText.textContent = L('Download .zip ({0})', t.size);
     zip.setAttribute('href', t.long ? '#' : url(t, 'z', '/all.zip'));
-    requestAnimationFrame(function () { fade(cmd); });
+    requestAnimationFrame(function () { cmds.forEach(function (c) { fade(c.code); }); });
   }
   function all() { choosers.forEach(function (c) { c.draw(); }); }
   var it = { set: function (n) { t = n; draw(); }, draw: draw };

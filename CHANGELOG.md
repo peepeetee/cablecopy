@@ -2,6 +2,7 @@
 
 ## v0.7.2
 
+- Share page: the download command for Windows and the one for Mac and Linux are both shown, this computer's first. Before, only the one for the computer that opened the page was there.
 - Share page: the PowerShell command no longer stops with "(404) Not Found" at a file or folder whose name ends with a dot, such as a Mac folder `Acme Inc.`. Windows PowerShell 5.1 drops that dot from an address.
 - No protocol change: v0.7.2 works with v0.7.x, v0.6.x and older machines, down to v0.2.x.
 

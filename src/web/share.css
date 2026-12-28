@@ -84,6 +84,8 @@ main.wrap{padding-top:20px;padding-bottom:40px}
 .dl .way p{margin:0 0 6px}
 .dl .way p:last-child{margin-bottom:0}
 .dl .way .cmd{margin-bottom:8px}
+.dl .sys p{margin-bottom:4px}
+.dl .sys+.sys{margin-top:12px}
 .dl .way.first{order:-1}
 .dl .ask{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 

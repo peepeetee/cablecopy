@@ -226,23 +226,67 @@ pub fn send(opts: &SendOptions, paths: &[PathBuf]) -> Result<Stats> {
 /// network buffers.
 const RETRY_WAITS_MS: [u64; 5] = [250, 500, 1000, 2000, 4000];
 
-/// Transfer what [`collect`] found. If the system runs out of network
+/// Where the bytes of the manifest's files come from.
+pub trait ReadPieces: Send + Sync {
+    /// Read `pieces` back to back into the start of `buf`, which may be
+    /// swapped for another one and is at least that long afterwards.
+    /// `stop` is set when nobody needs the result any more.
+    fn read(&self, pieces: &[Piece], buf: &mut Vec<u8>, stop: &AtomicBool) -> Result<()>;
+}
+
+/// Files on disk, by the manifest's file numbers.
+struct OnDisk(Vec<PathBuf>);
+
+impl ReadPieces for OnDisk {
+    fn read(&self, pieces: &[Piece], buf: &mut Vec<u8>, _: &AtomicBool) -> Result<()> {
+        let need = pieces.iter().map(|p| p.len).sum::<u64>() as usize;
+        if buf.len() < need {
+            buf.resize(need, 0);
+        }
+        let mut off = 0usize;
+        for p in pieces {
+            let path = &self.0[p.file];
+            let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
+            let b = &mut buf[off..off + p.len as usize];
+            let n = read_full_at(&f, b, p.offset)
+                .with_context(|| format!("read {}", path.display()))?;
+            if n != b.len() {
+                bail!("{}: file shrank while sending", path.display());
+            }
+            off += b.len();
+        }
+        Ok(())
+    }
+}
+
+/// Transfer what [`collect`] found.
+pub fn send_collected(opts: &SendOptions, c: Collected) -> Result<Stats> {
+    let mut st = send_from(opts, c.entries, Arc::new(OnDisk(c.sources)))?;
+    st.skipped = c.skipped;
+    Ok(st)
+}
+
+/// Transfer `entries`, reading their contents from `src`. If the system runs out of network
 /// buffers on the way, the transfer is started again on new connections and
 /// resumes: the receiver keeps what it got, as after any cut. (Repeating
 /// the failed write is not safe, see [`out_of_buffers`].)
-pub fn send_collected(opts: &SendOptions, c: Collected) -> Result<Stats> {
+pub fn send_from(
+    opts: &SendOptions,
+    entries: Vec<Entry>,
+    src: Arc<dyn ReadPieces>,
+) -> Result<Stats> {
     let m = Manifest {
         chunk_size: opts.chunk_size,
         streams: opts.streams,
         bench: false,
         reverse: false,
-        entries: c.entries,
+        entries,
         on_exist: opts
             .on_exist
             .map(|o| o.as_str().to_string())
             .unwrap_or_default(),
     };
-    let src = Arc::new(Source::Files(c.sources));
+    let src = Arc::new(Source::Files(src));
     let mut retries = 0;
     let mut st = loop {
         let e = match run(opts, &m, src.clone()) {
@@ -266,7 +310,6 @@ pub fn send_collected(opts: &SendOptions, c: Collected) -> Result<Stats> {
         opts.reused.store(0, Ordering::Relaxed);
     };
     st.retries = retries;
-    st.skipped = c.skipped;
     Ok(st)
 }
 
@@ -420,7 +463,7 @@ fn receive_discard(c: &mut Conn, cs: u64, counter: &AtomicU64) -> Result<u64> {
 }
 
 enum Source {
-    Files(Vec<PathBuf>),
+    Files(Arc<dyn ReadPieces>),
     Mem(Vec<u8>),
 }
 
@@ -550,22 +593,23 @@ struct Ready {
 }
 
 /// Read every piece of `item` back to back into `buf`; returns their hashes.
-fn read_item(paths: &[PathBuf], item: &WorkItem, buf: &mut [u8]) -> Result<Vec<u64>> {
-    let mut hs = Vec::with_capacity(item.pieces.len());
+fn read_item(
+    files: &dyn ReadPieces,
+    item: &WorkItem,
+    buf: &mut Vec<u8>,
+    stop: &AtomicBool,
+) -> Result<Vec<u64>> {
+    files.read(&item.pieces, buf, stop)?;
     let mut off = 0usize;
-    for p in &item.pieces {
-        let path = &paths[p.file];
-        let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
-        let b = &mut buf[off..off + p.len as usize];
-        let n =
-            read_full_at(&f, b, p.offset).with_context(|| format!("read {}", path.display()))?;
-        if n != b.len() {
-            bail!("{}: file shrank while sending", path.display());
-        }
-        hs.push(xxh3_64(b));
-        off += b.len();
-    }
-    Ok(hs)
+    Ok(item
+        .pieces
+        .iter()
+        .map(|p| {
+            let b = &buf[off..off + p.len as usize];
+            off += b.len();
+            xxh3_64(b)
+        })
+        .collect())
 }
 
 /// Compare the chunks the receiver says it has with ours. Returns, per
@@ -574,7 +618,7 @@ fn read_item(paths: &[PathBuf], item: &WorkItem, buf: &mut [u8]) -> Result<Vec<u
 /// matches and none is sent, or the whole file is sent.
 fn check_have(
     m: &Manifest,
-    paths: &[PathBuf],
+    files: &dyn ReadPieces,
     have: &[Have],
     hashes: &[Vec<AtomicU64>],
 ) -> Vec<Vec<bool>> {
@@ -601,14 +645,16 @@ fn check_have(
         let (hi, c, rh) = tasks[t];
         let f = have[hi].file as usize;
         let len = chunk_len(m.entries[f].size, cs, c) as usize;
-        let mut buf = vec![0u8; len];
-        let Ok(file) = File::open(&paths[f]) else {
-            return;
+        let p = Piece {
+            file: f,
+            offset: c as u64 * cs,
+            len: len as u64,
         };
-        if read_full_at(&file, &mut buf, c as u64 * cs).ok() != Some(len) {
+        let mut buf = Vec::new();
+        if files.read(&[p], &mut buf, &AtomicBool::new(false)).is_err() {
             return;
         }
-        let h = xxh3_64(&buf);
+        let h = xxh3_64(&buf[..len]);
         if h == rh {
             hashes[f][c].store(h, Ordering::Relaxed);
             ok[t].store(true, Ordering::Relaxed);
@@ -676,7 +722,7 @@ fn run(opts: &SendOptions, m: &Manifest, src: Arc<Source>) -> Result<Stats> {
             .collect(),
     );
     let skip = match &*src {
-        Source::Files(paths) if !acc.have.is_empty() => check_have(m, paths, &acc.have, &hashes),
+        Source::Files(files) if !acc.have.is_empty() => check_have(m, &**files, &acc.have, &hashes),
         _ => vec![Vec::new(); m.entries.len()],
     };
     for (i, e) in m.entries.iter().enumerate() {
@@ -739,7 +785,7 @@ fn run(opts: &SendOptions, m: &Manifest, src: Arc<Source>) -> Result<Stats> {
                 ready_tx.clone(),
             );
             handles.push(std::thread::spawn(move || {
-                let Source::Files(paths) = &*src else { return };
+                let Source::Files(files) = &*src else { return };
                 loop {
                     if stop.load(Ordering::SeqCst) {
                         return;
@@ -761,11 +807,7 @@ fn run(opts: &SendOptions, m: &Manifest, src: Arc<Source>) -> Result<Stats> {
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
                     };
-                    let need = item.bytes() as usize;
-                    if buf.len() < need {
-                        buf.resize(need, 0);
-                    }
-                    match read_item(paths, item, &mut buf) {
+                    match read_item(&**files, item, &mut buf, &stop) {
                         Ok(hs) => {
                             if ready_tx
                                 .send(Ready {

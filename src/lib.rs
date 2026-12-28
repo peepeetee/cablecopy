@@ -17,6 +17,7 @@ pub mod auth;
 pub mod client;
 pub mod connect;
 pub mod discovery;
+pub mod dropped;
 pub mod netif;
 pub mod plan;
 pub mod proto;

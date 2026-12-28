@@ -40,8 +40,8 @@ button.primary:disabled{opacity:.5;cursor:default}
 button.small{padding:3px 9px;font-size:12px}
 input[type=text],select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--fg)}
 .code{font:600 30px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em}
-#drop{border:2px dashed var(--line);border-radius:10px;padding:22px 12px;text-align:center;color:var(--sub)}
-#drop.over{border-color:var(--acc);background:var(--acc2);color:var(--fg)}
+#drop,#sdrop{border:2px dashed var(--line);border-radius:10px;padding:22px 12px;text-align:center;color:var(--sub)}
+#drop.over,#sdrop.over{border-color:var(--acc);background:var(--acc2);color:var(--fg)}
 ul.sel{list-style:none;margin:10px 0 0;padding:0;max-height:170px;overflow:auto}
 ul.sel li{display:flex;gap:8px;align-items:center;padding:4px 2px;border-bottom:1px solid var(--line);font-size:13px;word-break:break-all}
 ul.sel li span{flex:1}
@@ -107,17 +107,17 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
 </aside>
 <main>
   <div class="tabs">
-    <button class="tab on" data-t="send">Send</button>
+    <button class="tab on" data-t="share">Share via browser<span class="dot hide" id="sdot"></span></button>
+    <button class="tab" data-t="send">Send</button>
     <button class="tab" data-t="receive">Receive<span class="dot hide" id="rdot"></span></button>
     <button class="tab" data-t="doctor">Doctor</button>
-    <button class="tab" data-t="share">Share via browser<span class="dot hide" id="sdot"></span></button>
   </div>
 
-  <section id="t-send">
+  <section id="t-send" class="hide">
     <div class="card">
       <div class="row" style="margin-bottom:10px"><span class="sub">To:</span> <b id="to">pick a machine on the left</b></div>
       <div id="drop">Drop files or folders here<br>
-        <span style="font-size:12px">(dropped items are copied to a staging folder first; the buttons send straight from disk)</span>
+        <span style="font-size:12px">Nothing is copied first. Keep this window open until dropped items are sent.</span>
         <div class="row" style="justify-content:center;margin-top:10px"><button id="pfiles">Choose files…</button><button id="pfolder">Choose folder…</button></div>
       </div>
       <ul class="sel" id="sel"></ul>
@@ -161,19 +161,35 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
     </div>
   </section>
 
-  <section id="t-share" class="hide">
+  <section id="t-share">
     <div class="card">
-      <p style="margin-top:0">For a computer without cablecopy: it opens an address in its browser to download from and upload to this machine's receive folder (and can download cablecopy itself).</p>
-      <div class="row"><button class="primary" id="son">Start sharing</button><button id="soff" class="hide">Stop sharing</button></div>
-      <div id="sinfo" class="hide" style="margin-top:14px">
-        <div class="sub">On the other computer, open:</div>
-        <div id="surls"></div>
-        <div id="skeyrow" style="margin-top:10px"><span class="sub">Then type this key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
-        <div id="sqr" style="margin-top:10px;width:132px;height:132px;background:#fff;border-radius:6px" title="The first address as a QR code"></div>
-        <div class="sub" id="sroots" style="margin-top:8px"></div>
-        <div id="sact" style="margin-top:8px"></div>
+      <p style="margin-top:0">For a computer without cablecopy: it opens an address in its browser, downloads what you share here and can upload to this machine.</p>
+      <div id="sdrop">Drop files or folders to share<br>
+        <span style="font-size:12px">Nothing is copied first. Dropped items are shared while this window is open.</span>
+        <div class="row" style="justify-content:center;margin-top:10px"><button id="sfiles">Choose files…</button><button id="sfolder">Choose folder…</button></div>
       </div>
+      <ul class="sel" id="sitems"></ul>
+      <div class="sub" id="snone" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:12px">
+        <label class="row" style="gap:6px"><input type="checkbox" id="sup"> Accept uploads</label>
+        <label class="row" style="gap:6px"><input type="checkbox" id="swk"> Ask for a key</label>
+        <span class="grow"></span>
+        <label class="row" style="gap:6px">If an upload is already here:
+          <select id="sonex"><option value="rename">keep both (rename)</option><option value="skip">skip identical files</option><option value="overwrite">overwrite</option></select></label>
+      </div>
+      <div class="row" id="sdirrow" style="margin-top:8px"><span class="sub">Uploads go to:</span><span id="sdir" class="grow" style="word-break:break-all"></span><button class="small" id="schange">Change…</button></div>
+      <div class="row" style="margin-top:12px"><button class="primary" id="son">Start sharing</button><button id="soff" class="hide">Stop sharing</button></div>
       <div class="err" id="serr"></div>
+    </div>
+    <div class="card hide" id="sinfo">
+      <div class="sub">On the other computer, open:</div>
+      <div id="surls"></div>
+      <div id="skeyrow" style="margin-top:10px"><span class="sub">Then type this key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
+      <div id="sqr" style="margin-top:10px;width:132px;height:132px;background:#fff;border-radius:6px" title="The first address as a QR code"></div>
+    </div>
+    <div class="card hide" id="sxfers">
+      <b>Transfers</b>
+      <div id="sact"></div>
     </div>
   </section>
 </main>
@@ -183,7 +199,8 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
 (function(){
 var T=(location.hash.match(/t=([0-9a-f]+)/)||[])[1]||'';
 var $=function(id){return document.getElementById(id)};
-var S={},sel=null,picked=[],staged=null,stagedNames=[],last={},tab='send';
+var S={},sel=null,picked=[],dropped=[],tab='share';
+var PAGE='';while(PAGE.length<16)PAGE+=Math.random().toString(36).slice(2);PAGE=PAGE.slice(0,16);
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function hb(n){var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(n<10?2:1):n)+' '+u[i]}
 function toast(m){var t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove('on')},3500)}
@@ -208,43 +225,74 @@ $('peers').querySelectorAll('.peer').forEach(function(d){d.onclick=function(){se
 
 function renderSend(){var l=peerLabel();$('to').textContent=l||'pick a machine on the left';
 var h='';picked.forEach(function(p,i){h+='<li><span>'+esc(p)+'</span><button class="x" data-i="'+i+'" title="Remove">×</button></li>'});
-if(staged)h+='<li><span>'+esc(stagedNames.length+' dropped item(s): '+stagedNames.slice(0,5).join(', ')+(stagedNames.length>5?'…':''))+'</span><button class="x" data-s="1" title="Remove">×</button></li>';
+dropped.forEach(function(d,i){h+='<li><span>'+esc(d.names.slice(0,5).join(', ')+(d.names.length>5?' and '+(d.names.length-5)+' more':''))+' <span class="sub">'+files(d.files.length)+', '+hb(d.size)+'</span></span><button class="x" data-d="'+i+'" title="Remove">×</button></li>'});
 $('sel').innerHTML=h;
-$('sel').querySelectorAll('.x').forEach(function(b){b.onclick=function(){if(b.dataset.s){staged=null;stagedNames=[]}else picked.splice(+b.dataset.i,1);renderSend()}});
-$('go').disabled=!(l&&(picked.length||staged))||uploading}
+$('sel').querySelectorAll('.x').forEach(function(b){b.onclick=function(){if(b.dataset.d)dropped.splice(+b.dataset.d,1);else picked.splice(+b.dataset.i,1);renderSend()}});
+$('go').disabled=!(l&&(picked.length||dropped.length))}
 
-function pick(folder){api('POST','/api/pick',{folder:folder}).then(function(j){j.paths.forEach(function(p){if(picked.indexOf(p)<0)picked.push(p)});renderSend()}).catch(function(e){toast(e.message)})}
+function files(n){return n+(n===1?' file':' files')}
+function choose(folder){return api('POST','/api/pick',{folder:folder}).then(function(j){return j.paths})}
+function pick(folder){choose(folder).then(function(ps){ps.forEach(function(p){if(picked.indexOf(p)<0)picked.push(p)});renderSend()}).catch(function(e){toast(e.message)})}
 $('pfiles').onclick=function(){pick(false)};$('pfolder').onclick=function(){pick(true)};
 
-// Drag and drop: upload into a staging folder, then send from there.
-var uploading=false,drop=$('drop');
-function walk(entry,path,out){return new Promise(function(res){
-if(entry.isFile){entry.file(function(f){out.push({file:f,rel:path+f.name});res()},function(){res()})}
-else if(entry.isDirectory){var rd=entry.createReader(),all=[];(function more(){rd.readEntries(function(es){if(!es.length){Promise.all(all.map(function(e){return walk(e,path+entry.name+'/',out)})).then(res)}else{all=all.concat(Array.prototype.slice.call(es));more()}},function(){res()})})()}else res()})}
-['dragenter','dragover'].forEach(function(t){drop.addEventListener(t,function(e){e.preventDefault();drop.classList.add('over')})});
-['dragleave','drop'].forEach(function(t){drop.addEventListener(t,function(e){e.preventDefault();drop.classList.remove('over')})});
+// Drag and drop. A page may read a dropped file but not see its path, so
+// the app asks this page for the parts it needs, when it needs them: see
+// src/dropped.rs. held: drop number -> its File objects.
+var held={},readers=0,epoch=0,MAXR=4;
+function walk(entry,path,o){return new Promise(function(res){
+var bad=function(){o.bad++;res()};
+if(entry.isFile)entry.file(function(f){o.files.push({file:f,rel:path+f.name});res()},bad);
+else if(entry.isDirectory){var rd=entry.createReader(),all=[];o.dirs.push(path+entry.name);
+(function more(){rd.readEntries(function(es){if(!es.length)Promise.all(all.map(function(e){return walk(e,path+entry.name+'/',o)})).then(res);
+else{all=all.concat(Array.prototype.slice.call(es));more()}},bad)})()}else res()})}
+function dropzone(z,done){
+['dragenter','dragover'].forEach(function(t){z.addEventListener(t,function(e){e.preventDefault();z.classList.add('over')})});
+['dragleave','drop'].forEach(function(t){z.addEventListener(t,function(e){e.preventDefault();z.classList.remove('over')})});
+z.addEventListener('drop',function(e){var items=e.dataTransfer.items,o={files:[],dirs:[],names:[],bad:0,size:0},ps=[];
+if(items&&items.length&&items[0].webkitGetAsEntry){for(var i=0;i<items.length;i++){var en=items[i].webkitGetAsEntry();if(en){o.names.push(en.name);ps.push(walk(en,'',o))}}}
+else{var fs=e.dataTransfer.files;for(var j=0;j<fs.length;j++){o.names.push(fs[j].name);o.files.push({file:fs[j],rel:fs[j].name})}}
+Promise.all(ps).then(function(){o.files.forEach(function(x){o.size+=x.file.size});
+if(o.bad)toast(o.bad+' item(s) could not be read and are left out');
+if(o.files.length||o.dirs.length)done(o)})})}
 document.addEventListener('dragover',function(e){e.preventDefault()});document.addEventListener('drop',function(e){e.preventDefault()});
-drop.addEventListener('drop',function(e){var items=e.dataTransfer.items,out=[],ps=[];
-if(items&&items.length&&items[0].webkitGetAsEntry){for(var i=0;i<items.length;i++){var en=items[i].webkitGetAsEntry();if(en)ps.push(walk(en,'',out))}}
-else{var fs=e.dataTransfer.files;for(var j=0;j<fs.length;j++)out.push({file:fs[j],rel:fs[j].name})}
-Promise.all(ps).then(function(){if(out.length)upload(out)})});
-function upload(list){uploading=true;renderSend();var tot=0,done=0;list.forEach(function(x){tot+=x.file.size});
-var tops={};list.forEach(function(x){tops[x.rel.split('/')[0]]=1});
-api('POST','/api/stage/new').then(function(j){var b=j.batch,i=0;
-function next(){if(i>=list.length){staged=b;stagedNames=Object.keys(tops);uploading=false;toast('Dropped items ready to send');renderSend();return}
-var x=list[i++],xhr=new XMLHttpRequest();
-xhr.open('PUT','/api/stage?batch='+b+'&path='+encodeURIComponent(x.rel)+'&mtime='+(x.file.lastModified||''));
-xhr.setRequestHeader('X-Token',T);
-xhr.upload.onprogress=function(e){$('to').textContent='copying dropped files: '+hb(done+e.loaded)+' of '+hb(tot)};
-xhr.onload=function(){if(xhr.status!==200){uploading=false;toast('Could not copy '+x.rel);renderSend();return}done+=x.file.size;next()};
-xhr.onerror=function(){uploading=false;toast('Copy failed');renderSend()};xhr.send(x.file)}
-next()}).catch(function(e){uploading=false;toast(e.message);renderSend()})}
+dropzone($('drop'),function(o){dropped.push(o);renderSend()});
+
+// Tell the app what is in a drop; resolves to its number.
+function register(o){return api('POST','/api/drop',{page:PAGE,dirs:o.dirs,files:o.files.map(function(x){return{path:x.rel,size:x.file.size,mtime:Math.max(0,x.file.lastModified||0)}})}).then(function(j){
+held[j.drop]=o.files;epoch++;if(!readers)reader(true);return j.drop})}
+// One reader waits for work; others help while there is some.
+function reader(first){readers++;var e0=epoch;
+function call(m,path,body){return fetch(path,{method:m,headers:{'X-Token':T},body:body}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})}
+function wait(){e0=epoch;return call('GET','/api/drop/next?page='+PAGE+(first?'&idle=1':'')).then(step)}
+function step(j){
+if(j.end){if(first&&e0!==epoch)return wait();return}
+if(!j.id)return first?wait():undefined;
+if(readers<MAXR)reader(false);
+return send(j,0).then(step)}
+function send(j,n){var fs=held[j.drop]||[],body;e0=epoch;
+try{body=new Blob(j.pieces.map(function(p){return fs[p[0]].file.slice(p[1],p[1]+p[2])}))}catch(e){return fail(j,'the file is no longer held by the page')}
+return call('PUT','/api/drop/data?page='+PAGE+'&id='+j.id,body).catch(function(){
+return blame(j,fs).then(function(why){if(why||n>=3)return fail(j,why||'the browser could not pass the file on');
+return new Promise(function(r){setTimeout(r,300)}).then(function(){return send(j,n+1)})})})}
+// Which file cannot be read (moved, changed, no permission)?
+function blame(j,fs){return j.pieces.reduce(function(pr,p){return pr.then(function(why){if(why)return why;var x=fs[p[0]];
+return x.file.slice(p[1],p[1]+Math.min(p[2],4096)).arrayBuffer().then(function(){return''},function(){return x.rel+' cannot be read; was it changed, moved or deleted?'})})},Promise.resolve(''))}
+function fail(j,why){return api('POST','/api/drop/fail',{page:PAGE,id:j.id,error:why}).then(function(){return{}})}
+(function run(){wait().then(function(){readers--},function(){
+// The app stopped, or a hiccup: only the first one keeps trying.
+if(!first||failing>20){readers--;return}setTimeout(run,1000)})})()}
+// Let go of files that nothing uses any more.
+function release(used,before){Object.keys(held).forEach(function(d){if(+d<=before&&used.indexOf(+d)<0)delete held[d]})}
+function newest(){return Math.max.apply(null,[0].concat(Object.keys(held).map(Number)))}
+window.addEventListener('beforeunload',function(e){if(Object.keys(held).length){e.preventDefault();e.returnValue=''}});
+window.addEventListener('pagehide',function(){fetch('/api/drop/close',{method:'POST',keepalive:true,headers:{'X-Token':T},body:JSON.stringify({page:PAGE})}).catch(function(){})});
+window.addEventListener('pageshow',function(e){if(e.persisted)location.reload()});
 
 $('go').onclick=function(){var to=target();if(!to)return;
-var reqs=[];if(picked.length)reqs.push({to:to,paths:picked.slice(),encrypt:$('enc').checked,on_exist:$('onex').value});
-if(staged)reqs.push({to:to,staged:staged,encrypt:$('enc').checked,on_exist:$('onex').value});
-picked=[];staged=null;stagedNames=[];renderSend();
-reqs.forEach(function(r){api('POST','/api/send',r).then(refresh).catch(function(e){toast(e.message)})})};
+var enc=$('enc').checked,onex=$('onex').value,ps=picked,ds=dropped;picked=[];dropped=[];renderSend();
+function go(r){r.to=to;r.encrypt=enc;r.on_exist=onex;return api('POST','/api/send',r).then(refresh)}
+if(ps.length)go({paths:ps}).catch(function(e){picked=ps.concat(picked);renderSend();toast(e.message)});
+ds.forEach(function(o){register(o).then(function(d){return go({drop:d})}).catch(function(e){dropped.push(o);renderSend();toast(e.message)})})};
 $('clear').onclick=function(){api('POST','/api/jobs/clear').then(refresh)};
 
 function renderJobs(){var js=S.jobs||[],h='';if(!js.length)h='<div class="empty">Nothing sent yet.</div>';
@@ -281,12 +329,33 @@ var h='';(d.checks||[]).forEach(function(c){if(c.level==='text'){if(c.text.trim(
 $('dout').innerHTML=h}
 $('drun').onclick=function(){api('POST','/api/doctor').then(refresh).catch(function(e){toast(e.message)})};
 
-function renderShare(){var s=S.share||{};$('sdot').classList.toggle('hide',!s.on);$('son').classList.toggle('hide',!!s.on);$('soff').classList.toggle('hide',!s.on);$('sinfo').classList.toggle('hide',!s.on);
-if(s.on){$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">No cable address yet; it appears here when the link comes up.</div>';
-$('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);$('sroots').textContent='Sharing '+(s.roots||[]).join(', ');
-$('sact').innerHTML=(s.active||[]).map(function(x){return '<div class="sub">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+' '+hb(x.done)+' of '+hb(x.total)+'</div>'}).join('')}}
-$('son').onclick=function(){$('serr').textContent='';api('POST','/api/share',{on:true}).then(refresh).catch(function(e){$('serr').textContent=e.message})};
-$('soff').onclick=function(){api('POST','/api/share',{on:false}).then(refresh)};
+var speeds={};
+function renderShare(){var s=S.share||{},its=s.items||[];$('sdot').classList.toggle('hide',!s.on);$('son').classList.toggle('hide',!!s.on);$('soff').classList.toggle('hide',!s.on);$('sinfo').classList.toggle('hide',!s.on);
+var h=its.map(function(i){return'<li><span>'+esc(i.name)+(i.dropped?' <span class="'+(i.gone?'err':'sub')+'">'+(i.gone?'not shared any more: the window it was dropped on was closed. Drop it again.':files(i.files)+', '+hb(i.bytes))+'</span>':'')+'</span><button class="x" data-i="'+i.id+'" title="Stop sharing this">×</button></li>'}).join('');
+if(h!==renderShare.items){renderShare.items=h;$('sitems').innerHTML=h;$('sitems').querySelectorAll('.x').forEach(function(b){b.onclick=function(){share({remove:+b.dataset.i})}})}
+$('snone').textContent=its.length?'':'Nothing chosen: the folder '+(s.dir||'')+' is shared.';
+$('sup').checked=!!s.uploads;$('swk').checked=!!s.with_key;if(document.activeElement!==$('sonex'))$('sonex').value=s.on_exist||'rename';
+$('sonex').disabled=!s.uploads;$('sdirrow').classList.toggle('hide',!s.uploads);$('sdir').textContent=s.dir||'';
+var act=s.active||[],rec=s.recent||[];$('sxfers').classList.toggle('hide',!s.on||!(act.length+rec.length));
+if(!s.on){speeds={};return}
+$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">No cable address yet; it appears here when the link comes up.</div>';
+$('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);
+var now=performance.now(),keep={};
+$('sact').innerHTML=act.map(function(x){var k=(x.upload?'u':'d')+x.peer+'/'+x.name,o=keep[k]=speeds[k]||[],l=o[o.length-1];
+if(l&&l[1]>x.done)o.length=0;o.push([now,x.done]);while(o.length>2&&now-o[1][0]>2000)o.shift();
+var dt=now-o[0][0],bps=dt>200?(x.done-o[0][1])*8000/dt:0,pct=x.total?100*x.done/x.total:100;
+return'<div class="job"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+(x.upload?'from ':'to ')+esc(x.peer)+'</span></div><div class="bar"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div><div class="sub">'+hb(x.done)+' of '+hb(x.total)+(bps?' · '+(bps/1e9).toFixed(2)+' Gb/s':'')+'</div></div>'}).join('')+
+rec.map(function(x){return'<div class="job '+(x.error?'failed':'done')+'"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+(x.upload?'from ':'to ')+esc(x.peer)+'</span></div><div class="sub'+(x.error?' err':'')+'">'+(x.error?'stopped after '+hb(x.bytes)+': '+esc(x.error):hb(x.bytes)+' in '+x.secs.toFixed(2)+' s · '+(x.secs>0?x.bytes*8/x.secs/1e9:0).toFixed(2)+' Gb/s average')+'</div></div>'}).join('');speeds=keep}
+function share(q){$('serr').textContent='';return api('POST','/api/share',q).catch(function(e){$('serr').textContent=e.message}).then(refresh)}
+$('son').onclick=function(){share({on:true})};
+$('soff').onclick=function(){share({on:false})};
+$('sup').onchange=function(){share({uploads:$('sup').checked})};
+$('swk').onchange=function(){share({with_key:$('swk').checked})};
+$('sonex').onchange=function(){share({on_exist:$('sonex').value})};
+$('schange').onclick=function(){$('rchange').onclick()};
+function pickShare(folder){choose(folder).then(function(ps){if(ps.length)share({add:ps})}).catch(function(e){toast(e.message)})}
+$('sfiles').onclick=function(){pickShare(false)};$('sfolder').onclick=function(){pickShare(true)};
+dropzone($('sdrop'),function(o){register(o).then(function(d){return share({drop:d})}).catch(function(e){toast(e.message)})});
 
 $('quit').onclick=function(){if(!confirm('Stop cablecopy? Receiving and sharing stop too.'))return;api('POST','/api/quit').then(function(){document.body.innerHTML='<p style="padding:24px">cablecopy has stopped. You can close this tab.</p>'})};
 
@@ -294,7 +363,7 @@ function render(){$('me').textContent=S.host+' · '+S.os+' · v'+S.version;
 $('mine').innerHTML=esc(S.host)+'<br>key '+esc(S.key)+'<br>paired with: '+((S.paired||[]).map(function(p){return esc(p.name)}).join(', ')||'nobody yet');
 renderPeers();renderSend();renderJobs();renderReceive();renderPair();renderDoctor();renderShare()}
 var failing=0;
-function refresh(){return api('GET','/api/state').then(function(j){S=j;failing=0;render()}).catch(function(){if(++failing==3)toast('Lost the connection to cablecopy')})}
+function refresh(){var before=newest();return api('GET','/api/state?page='+PAGE).then(function(j){S=j;failing=0;release(j.drops||[],before);render()}).catch(function(){if(++failing==3)toast('Lost the connection to cablecopy')})}
 refresh();setInterval(refresh,700);
 })();
 </script>

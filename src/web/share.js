@@ -350,12 +350,12 @@ $('rows').addEventListener('keydown', function (e) {
 });
 
 /* ---------- navigation and live updates ---------- */
-var loading = 0;
+var loading = 0, GONE = 'That folder is gone.';
 function fetchLs(path) {
   var url = '/api/ls' + (path.length ? '/' + enc(path) : '');
   return fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
     if (r.status === 401) { location.reload(); throw new Error('key'); }
-    if (!r.ok) throw new Error(r.status === 404 ? 'That folder is gone.' : 'HTTP ' + r.status);
+    if (!r.ok) throw new Error(r.status === 404 ? GONE : 'HTTP ' + r.status);
     return r.json();
   });
 }
@@ -386,14 +386,20 @@ window.addEventListener('popstate', function (e) {
 history.replaceState({ path: ls.path }, '', location.pathname);
 function poll() {
   if (document.hidden || document.querySelector('dialog[open]')) return;
-  var my = loading;
-  fetchLs(ls.path).then(function (j) {
-    if (my !== loading || JSON.stringify(j.path) !== JSON.stringify(ls.path)) return;
+  var my = loading, home = !ls.path.length || (ls.single && ls.path.length === 1);
+  fetchLs(home ? [] : ls.path).then(function (j) {
+    if (my !== loading) return;
+    // The other computer changed what it shares.
+    if (JSON.stringify(j.path) !== JSON.stringify(ls.path)) return nav([], false);
+    var other = j.single !== ls.single || JSON.stringify(j.upload) !== JSON.stringify(ls.upload);
     var changed = JSON.stringify(j.items) !== JSON.stringify(ls.items);
     var linkChanged = JSON.stringify(j.link) !== JSON.stringify(ls.link);
     ls = j;
-    if (changed) render(); else if (linkChanged) showLink(ls.link);
-  }).catch(function () {});
+    if (other) crumbs();
+    if (changed || other) render(); else if (linkChanged) showLink(ls.link);
+  }).catch(function (e) {
+    if (my === loading && !home && e.message === GONE) nav([], false);
+  });
 }
 setInterval(poll, 4000);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
@@ -455,24 +461,24 @@ $('qrcopy').addEventListener('click', function () { copy($('qrurl').textContent,
 var CHUNK = 64 << 20, MAXC = 3, ups = [], active = 0, uid = 0;
 function rid() { var s = ''; while (s.length < 16) s += Math.random().toString(36).slice(2); return s.slice(0, 16); }
 function upDir() { // where uploads from this folder go, as shown to people
-  if (!B.upload) return '';
-  var d = B.upload.dir, sep = d.indexOf('\\') >= 0 && d.indexOf('/') < 0 ? '\\' : '/';
+  if (!ls.upload) return '';
+  var d = ls.upload.dir, sep = d.indexOf('\\') >= 0 && d.indexOf('/') < 0 ? '\\' : '/';
   if (!ls.up) return d;
   return d.replace(/[\\/]+$/, '') + sep + ls.up.split('/').join(sep);
 }
 function upDest() {
-  if (!B.upload) return;
+  $('up').hidden = !ls.upload; // can change on the other computer
+  if (!ls.upload) return;
   var here = ls.up != null;
   $('updest').textContent = 'Saved on ' + B.host + ' in ' + upDir() + (here || !ls.path.length ? '' : ' (not in this folder)') + '. ' + (
-    B.upload.onExist === 'overwrite' ? 'Files with the same name are replaced.' :
-    B.upload.onExist === 'skip' ? 'Identical files are left alone; others get a “ (1)” name.' :
+    ls.upload.onExist === 'overwrite' ? 'Files with the same name are replaced.' :
+    ls.upload.onExist === 'skip' ? 'Identical files are left alone; others get a “ (1)” name.' :
     'Nothing is replaced: a file or folder that is already there gets a “ (1)” name.');
   var name = ls.up ? ls.up.split('/').pop() : '';
   $('uph').textContent = 'Send files to ' + B.host + (name ? ' · ' + name : '');
   $('dropov').querySelector('b').textContent = 'Drop to send to ' + (name ? name + ' on ' : '') + B.host;
 }
-if (B.upload) {
-  $('up').hidden = false;
+{
   var drop = $('drop'), pf = $('pf'), pd = $('pd');
   pf.addEventListener('change', function () { add(fromInput(pf)); });
   pd.addEventListener('change', function () { add(fromInput(pd)); });
@@ -480,7 +486,7 @@ if (B.upload) {
   $('pdb').addEventListener('click', function () { pd.click(); });
   drop.addEventListener('click', function (e) { if (e.target === drop || e.target.closest('.drop-t,.drop-ic')) pf.click(); });
   var depth = 0, ov = $('dropov');
-  var hasFiles = function (e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0; };
+  var hasFiles = function (e) { return ls.upload && e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0; };
   window.addEventListener('dragenter', function (e) { if (!hasFiles(e)) return; e.preventDefault(); depth++; ov.hidden = false; drop.classList.add('over'); });
   window.addEventListener('dragover', function (e) { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
   window.addEventListener('dragleave', function (e) { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) { ov.hidden = true; drop.classList.remove('over'); } });

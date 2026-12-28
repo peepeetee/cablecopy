@@ -10,17 +10,18 @@
 //! (so browsers can resume); folders stream as stored ZIP files; uploads
 //! stream to a temp file and are moved into place (see [`OnExist`]).
 
+use crate::dropped::DropTree;
 use crate::sanitize::{safe_join, sanitize_rel};
 use crate::server::{claim_dir, is_partial_dir, same_contents, unique_path, Logger, OnExist};
 use crate::util::{free_space, gbps, hostname, human_bytes, random_bytes, show_path, tune_stream};
-use crate::zipstream::{civil, unix_secs, write_zip, zip_len, ZipEntry};
-use std::collections::{HashMap, HashSet};
+use crate::zipstream::{civil, unix_secs, write_zip, zip_len, FileSource, ZipEntry};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Default TCP port for `cablecopy web`.
@@ -38,6 +39,8 @@ const LONG_KEY: usize = 6;
 /// Entries examined when sizing the folders on one page.
 const SIZE_BUDGET: usize = 50_000;
 const IO_BUF: usize = 1 << 20;
+/// Finished transfers remembered for [`WebServer::recent`].
+const RECENT: usize = 20;
 /// Largest form body accepted (the multi-select zip request).
 const FORM_MAX: u64 = 4 << 20;
 
@@ -68,17 +71,137 @@ pub struct Xfer {
     pub start: Instant,
 }
 
+/// A transfer that ended.
+#[derive(Clone)]
+pub struct Finished {
+    pub name: String,
+    pub peer: String,
+    pub upload: bool,
+    pub bytes: u64,
+    pub secs: f64,
+    /// Why it stopped early.
+    pub error: Option<String>,
+}
+
+/// Something offered for download.
+#[derive(Clone)]
+pub enum Share {
+    Path(PathBuf),
+    /// An item of a drop, by its name there.
+    Dropped(Arc<DropTree>, String),
+}
+
+/// A shared file or folder.
+#[derive(Clone)]
+enum Node {
+    Disk(PathBuf),
+    /// Number `.1` in the drop.
+    Dropped(Arc<DropTree>, usize),
+}
+
+impl Node {
+    fn is_dir(&self) -> bool {
+        match self {
+            Node::Disk(p) => p.is_dir(),
+            Node::Dropped(t, i) => t.nodes[*i].entry.dir,
+        }
+    }
+
+    fn is_file(&self) -> bool {
+        match self {
+            Node::Disk(p) => p.is_file(),
+            Node::Dropped(t, i) => !t.nodes[*i].entry.dir,
+        }
+    }
+}
+
 struct Root {
     name: String,
-    path: PathBuf,
-    dir: bool,
+    node: Node,
+}
+
+/// What can be changed while the server runs.
+pub struct Settings {
+    pub shares: Vec<Share>,
+    /// See [`WebConfig`] for these.
+    pub upload_dir: Option<PathBuf>,
+    pub open_on_cable: bool,
+    pub on_exist: OnExist,
+}
+
+/// [`Settings`], checked.
+struct Live {
+    roots: Vec<Root>,
+    upload_dir: Option<PathBuf>,
+    open_on_cable: bool,
+    on_exist: OnExist,
+}
+
+impl Live {
+    fn new(cfg: Settings) -> io::Result<Live> {
+        let mut roots: Vec<Root> = Vec::new();
+        for s in cfg.shares {
+            let (base, node) = match s {
+                Share::Path(p) => {
+                    let path = fs::canonicalize(&p)
+                        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
+                    let base = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "files".into());
+                    (base, Node::Disk(path))
+                }
+                Share::Dropped(t, name) => {
+                    let i = t
+                        .find(&name)
+                        .ok_or_else(|| io::Error::other(format!("{name} was not dropped")))?;
+                    (name, Node::Dropped(t, i))
+                }
+            };
+            let mut name = base.clone();
+            let mut i = 2;
+            while roots.iter().any(|r| r.name.eq_ignore_ascii_case(&name)) {
+                name = format!("{base} ({i})");
+                i += 1;
+            }
+            roots.push(Root { name, node });
+        }
+        let upload_dir = match cfg.upload_dir {
+            Some(d) => {
+                fs::create_dir_all(&d)?;
+                Some(fs::canonicalize(&d)?)
+            }
+            None => None,
+        };
+        Ok(Live {
+            roots,
+            upload_dir,
+            open_on_cable: cfg.open_on_cable,
+            on_exist: cfg.on_exist,
+        })
+    }
+
+    /// The shares that can be read: not those dropped on a page that has
+    /// been closed since.
+    fn roots(&self) -> impl Iterator<Item = &Root> {
+        self.roots.iter().filter(|r| match &r.node {
+            Node::Disk(_) => true,
+            Node::Dropped(t, _) => !t.gone(),
+        })
+    }
+
+    /// The one shared folder, if that is all there is.
+    fn single(&self) -> Option<&Root> {
+        match &self.roots[..] {
+            [r] if r.node.is_dir() => self.roots().next(),
+            _ => None,
+        }
+    }
 }
 
 pub struct WebServer {
-    roots: Vec<Root>,
-    upload_dir: Option<PathBuf>,
+    live: RwLock<Arc<Live>>,
     key: String,
-    open_on_cable: bool,
     token: String,
     cookie: String,
     apps: Vec<(String, PathBuf)>,
@@ -86,11 +209,12 @@ pub struct WebServer {
     log: Logger,
     host: String,
     xfers: Mutex<Vec<Arc<Xfer>>>,
+    /// The last transfers that ended, newest first.
+    recent: Mutex<VecDeque<Finished>>,
     rename_lock: Mutex<()>,
     /// Different wrong keys tried so far. One lock covers the check and the
     /// count, so parallel connections get no extra tries.
     bad_keys: Mutex<HashSet<String>>,
-    on_exist: OnExist,
     /// (upload batch, top-level folder) -> folder name used, for
     /// `--on-exist rename`: one dropped folder lands in one new folder.
     batches: Mutex<HashMap<(String, String), (String, Instant)>>,
@@ -609,27 +733,90 @@ fn item(path: &Path, name: String, budget: &mut usize) -> Option<Item> {
     }
 }
 
-fn dir_items(dir: &Path) -> Vec<Item> {
-    let mut budget = SIZE_BUDGET;
-    let mut v: Vec<Item> = fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().into_string().ok()?;
-                    if hidden(&name) || name == ".DS_Store" {
-                        return None;
-                    }
-                    item(&e.path(), name, &mut budget)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+fn dropped_item(t: &DropTree, i: usize, name: String) -> Item {
+    let n = &t.nodes[i];
+    Item {
+        name,
+        dir: n.entry.dir,
+        size: n.bytes,
+        mtime: (n.entry.mtime / 1_000_000_000).max(0) as u64,
+        files: n.files,
+        partial: false,
+    }
+}
+
+fn node_item(node: &Node, name: String, budget: &mut usize) -> Option<Item> {
+    match node {
+        Node::Disk(p) => item(p, name, budget),
+        Node::Dropped(t, i) => Some(dropped_item(t, *i, name)),
+    }
+}
+
+fn node_items(node: &Node) -> Vec<Item> {
+    let mut v = match node {
+        Node::Disk(p) => dir_items(p),
+        Node::Dropped(t, i) => t.nodes[*i]
+            .kids
+            .iter()
+            .filter(|&&k| !left_out(t.nodes[k].name()))
+            .map(|&k| dropped_item(t, k, t.nodes[k].name().to_string()))
+            .collect(),
+    };
     v.sort_by(|a, b| {
         b.dir
             .cmp(&a.dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     v
+}
+
+/// Not listed or put in a .zip.
+fn left_out(name: &str) -> bool {
+    hidden(name) || name == ".DS_Store"
+}
+
+fn dir_items(dir: &Path) -> Vec<Item> {
+    let mut budget = SIZE_BUDGET;
+    fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    if left_out(&name) {
+                        return None;
+                    }
+                    item(&e.path(), name, &mut budget)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Archive entries for a file or folder; see [`zip_entries`].
+fn node_zip_entries(node: &Node, prefix: &str, out: &mut Vec<ZipEntry>) -> io::Result<()> {
+    let (t, i) = match node {
+        Node::Disk(p) => return zip_entries(p, prefix, out),
+        Node::Dropped(t, i) => (t, *i),
+    };
+    let n = &t.nodes[i];
+    let mtime = (n.entry.mtime / 1_000_000_000).max(0) as u64;
+    out.push(ZipEntry {
+        name: format!("{prefix}{}", if n.entry.dir { "/" } else { "" }),
+        src: (!n.entry.dir).then(|| FileSource::Dropped(t.clone(), i)),
+        size: n.entry.size,
+        mtime,
+    });
+    for &k in &n.kids {
+        let name = t.nodes[k].name();
+        if !left_out(name) {
+            node_zip_entries(
+                &Node::Dropped(t.clone(), k),
+                &format!("{prefix}/{name}"),
+                out,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Archive entries for `path` (a file or a folder, recursively) under
@@ -640,21 +827,21 @@ fn zip_entries(path: &Path, prefix: &str, out: &mut Vec<ZipEntry>) -> io::Result
     if md.is_file() {
         out.push(ZipEntry {
             name: prefix.to_string(),
-            path: Some(path.to_path_buf()),
+            src: Some(FileSource::Disk(path.to_path_buf())),
             size: md.len(),
             mtime,
         });
     } else if md.is_dir() {
         out.push(ZipEntry {
             name: format!("{prefix}/"),
-            path: None,
+            src: None,
             size: 0,
             mtime,
         });
         let mut kids: Vec<(String, PathBuf)> = fs::read_dir(path)?
             .flatten()
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .filter(|(n, _)| !hidden(n) && n != ".DS_Store")
+            .filter(|(n, _)| !left_out(n))
             .collect();
         kids.sort();
         for (n, p) in kids {
@@ -698,43 +885,19 @@ impl Drop for Tracked<'_> {
 
 impl WebServer {
     pub fn new(cfg: WebConfig) -> io::Result<Arc<WebServer>> {
-        let mut roots: Vec<Root> = Vec::new();
-        for p in &cfg.roots {
-            let path = fs::canonicalize(p)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?;
-            let md = fs::metadata(&path)?;
-            let base = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "files".into());
-            let mut name = base.clone();
-            let mut i = 2;
-            while roots.iter().any(|r| r.name.eq_ignore_ascii_case(&name)) {
-                name = format!("{base} ({i})");
-                i += 1;
-            }
-            roots.push(Root {
-                name,
-                path,
-                dir: md.is_dir(),
-            });
-        }
-        let upload_dir = match cfg.upload_dir {
-            Some(d) => {
-                fs::create_dir_all(&d)?;
-                Some(fs::canonicalize(&d)?)
-            }
-            None => None,
-        };
+        let live = Live::new(Settings {
+            shares: cfg.roots.into_iter().map(Share::Path).collect(),
+            upload_dir: cfg.upload_dir,
+            open_on_cable: cfg.open_on_cable,
+            on_exist: cfg.on_exist,
+        })?;
         let token: String = random_bytes::<16>()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
         Ok(Arc::new(WebServer {
-            roots,
-            upload_dir,
+            live: RwLock::new(Arc::new(live)),
             key: cfg.key,
-            open_on_cable: cfg.open_on_cable,
             token,
             cookie: "cablecopy_session".into(),
             apps: cfg.apps.clone(),
@@ -742,9 +905,9 @@ impl WebServer {
             log: cfg.log,
             host: hostname(),
             xfers: Mutex::default(),
+            recent: Mutex::default(),
             rename_lock: Mutex::default(),
             bad_keys: Mutex::default(),
-            on_exist: cfg.on_exist,
             batches: Mutex::default(),
             chunked: Mutex::default(),
             ifaces: Mutex::default(),
@@ -752,17 +915,40 @@ impl WebServer {
         }))
     }
 
+    fn live(&self) -> Arc<Live> {
+        self.live.read().unwrap().clone()
+    }
+
+    /// Change what is shared and how. Transfers in flight go on. After an
+    /// error nothing has changed.
+    pub fn set(&self, s: Settings) -> io::Result<()> {
+        let l = Arc::new(Live::new(s)?);
+        *self.live.write().unwrap() = l;
+        Ok(())
+    }
+
+    /// The last transfers that ended, newest first.
+    pub fn recent(&self) -> Vec<Finished> {
+        self.recent.lock().unwrap().iter().cloned().collect()
+    }
+
+    fn remember(&self, f: Finished) {
+        let mut r = self.recent.lock().unwrap();
+        r.push_front(f);
+        r.truncate(RECENT);
+    }
+
     pub fn key(&self) -> &str {
         &self.key
     }
 
     pub fn open_on_cable(&self) -> bool {
-        self.open_on_cable
+        self.live().open_on_cable
     }
 
     /// Whether a browser that opens our address `ip` is asked for the key.
     pub fn asks_key_at(&self, ip: &IpAddr) -> bool {
-        !(self.open_on_cable && self.with_ifaces(3, |v| crate::netif::is_cable_ip(v, ip)))
+        !(self.open_on_cable() && self.with_ifaces(3, |v| crate::netif::is_cable_ip(v, ip)))
     }
 
     /// The interfaces, listed again if the last list is older than `secs`.
@@ -783,7 +969,7 @@ impl WebServer {
     /// that points its own name at this machine (DNS rebinding) from
     /// reading the files through the browser on the other computer.
     fn open_to(&self, req: &Req, peer: &str, local: Option<IpAddr>) -> bool {
-        self.open_on_cable
+        self.open_on_cable()
             && peer
                 .parse::<IpAddr>()
                 .is_ok_and(|p| crate::netif::is_link_local(&p))
@@ -813,8 +999,8 @@ impl WebServer {
         Err(KeyTry::Wrong)
     }
 
-    pub fn upload_dir(&self) -> Option<&Path> {
-        self.upload_dir.as_deref()
+    pub fn upload_dir(&self) -> Option<PathBuf> {
+        self.live().upload_dir.clone()
     }
 
     /// Transfers in flight.
@@ -954,12 +1140,12 @@ impl WebServer {
             ("GET" | "HEAD", "") => self.listing(w, &ctx, None),
             ("GET" | "HEAD", "b") => self.listing(w, &ctx, Some(&segs[1..])),
             ("GET" | "HEAD", "f") => match self.resolve(&segs[1..]) {
-                Ok((p, name)) if p.is_file() => self.send_file(req, w, &ctx, &p, &name, None),
+                Ok((n, name)) if n.is_file() => self.send_file(req, w, &ctx, &n, &name, None),
                 _ => self.text(w, &ctx, 404, "not found"),
             },
             ("GET" | "HEAD", "v") => match self.resolve(&segs[1..]) {
-                Ok((p, name)) if p.is_file() => match preview_type(&name) {
-                    Some(t) => self.send_file(req, w, &ctx, &p, &name, Some(t)),
+                Ok((n, name)) if n.is_file() => match preview_type(&name) {
+                    Some(t) => self.send_file(req, w, &ctx, &n, &name, Some(t)),
                     None => self.text(w, &ctx, 415, "no preview for this type"),
                 },
                 _ => self.text(w, &ctx, 404, "not found"),
@@ -979,7 +1165,7 @@ impl WebServer {
             ("GET" | "HEAD", "get") => {
                 let want = segs.get(1).map(String::as_str).unwrap_or("");
                 match self.apps.iter().find(|(n, _)| n == want) {
-                    Some((n, p)) => self.send_file(req, w, &ctx, &p.clone(), &n.clone(), None),
+                    Some((n, p)) => self.send_file(req, w, &ctx, &Node::Disk(p.clone()), n, None),
                     None => self.text(w, &ctx, 404, "not found"),
                 }
             }
@@ -1048,20 +1234,31 @@ impl WebServer {
         )
     }
 
-    /// Resolve `[root, rel...]` to a path inside a shared root, refusing
+    /// Resolve `[root, rel...]` to a file or folder inside a shared root, refusing
     /// unsafe components, symlinks and our partial files.
-    fn resolve(&self, segs: &[String]) -> Result<(PathBuf, String), ()> {
+    fn resolve(&self, segs: &[String]) -> Result<(Node, String), ()> {
         let (rootname, rest) = segs.split_first().ok_or(())?;
-        let root = self.roots.iter().find(|r| &r.name == rootname).ok_or(())?;
+        let live = self.live();
+        let root = live.roots().find(|r| &r.name == rootname).ok_or(())?;
         if rest.is_empty() {
-            return Ok((root.path.clone(), root.name.clone()));
+            return Ok((root.node.clone(), root.name.clone()));
         }
         let rel = rest.join("/");
         sanitize_rel(&rel, cfg!(windows)).map_err(|_| ())?;
-        if !root.dir {
+        if !root.node.is_dir() {
             return Err(());
         }
-        let mut p = root.path.clone();
+        let mut p = match &root.node {
+            Node::Disk(p) => p.clone(),
+            Node::Dropped(t, i) => {
+                if rest.iter().any(|c| hidden(c)) {
+                    return Err(());
+                }
+                let path = format!("{}/{rel}", t.nodes[*i].entry.path);
+                let k = t.find(&path).ok_or(())?;
+                return Ok((Node::Dropped(t.clone(), k), rest[rest.len() - 1].clone()));
+            }
+        };
         for c in rest {
             if hidden(c) {
                 return Err(());
@@ -1072,7 +1269,7 @@ impl WebServer {
                 return Err(());
             }
         }
-        Ok((p, rest.last().cloned().unwrap_or_default()))
+        Ok((Node::Disk(p), rest.last().cloned().unwrap_or_default()))
     }
 
     fn send_file(
@@ -1080,22 +1277,29 @@ impl WebServer {
         req: &Req,
         w: &mut TcpStream,
         ctx: &Ctx,
-        path: &Path,
+        node: &Node,
         name: &str,
         inline: Option<Preview>,
     ) -> io::Result<bool> {
-        let mut f = match File::open(path) {
-            Ok(f) => f,
-            Err(_) => return self.text(w, ctx, 404, "not found"),
+        let (file, size, mnanos) = match node {
+            Node::Disk(p) => {
+                let Ok(f) = File::open(p) else {
+                    return self.text(w, ctx, 404, "not found");
+                };
+                let md = f.metadata()?;
+                let mnanos = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                (Some(f), md.len(), mnanos)
+            }
+            Node::Dropped(t, i) => {
+                let e = &t.nodes[*i].entry;
+                (None, e.size, e.mtime.max(0) as u128)
+            }
         };
-        let md = f.metadata()?;
-        let size = md.len();
-        let mtime = unix_secs(md.modified());
-        let mnanos = md
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
+        let mtime = (mnanos / 1_000_000_000) as u64;
         let etag = format!("\"{size:x}-{mnanos:x}\"");
         let lm = http_date(mtime);
         let range = match req.header("if-range") {
@@ -1146,7 +1350,14 @@ impl WebServer {
             w.flush()?;
             return Ok(ctx.keep);
         }
-        f.seek(SeekFrom::Start(first))?;
+        let mut f: Box<dyn Read> = match (file, node) {
+            (Some(mut f), _) => {
+                f.seek(SeekFrom::Start(first))?;
+                Box::new(f)
+            }
+            (None, Node::Dropped(t, i)) => Box::new(t.reader(*i, first, len)),
+            (None, Node::Disk(_)) => unreachable!("opened above"),
+        };
         if inline.is_some() {
             // Previews and thumbnails: not shown as transfers.
             let mut rd = f.take(len);
@@ -1215,6 +1426,14 @@ impl WebServer {
                 .unwrap()
                 .insert(x.peer.clone(), gbps(done, secs));
         }
+        self.remember(Finished {
+            name: x.name.clone(),
+            peer: x.peer.clone(),
+            upload: x.upload,
+            bytes: done,
+            secs,
+            error: r.as_ref().err().map(|e| e.to_string()),
+        });
         match r {
             Ok(_) => self.log(format!(
                 "{arrow} {} ({}) {dir} {} in {secs:.2}s: {:.2} Gb/s ({:.0} MB/s)",
@@ -1239,17 +1458,17 @@ impl WebServer {
         let zip_name;
         let built = match segs {
             Some(s) => match self.resolve(s) {
-                Ok((p, name)) => {
+                Ok((n, name)) => {
                     zip_name = format!("{name}.zip");
-                    zip_entries(&p, &name, &mut entries)
+                    node_zip_entries(&n, &name, &mut entries)
                 }
                 Err(()) => return self.text(w, ctx, 404, "not found"),
             },
             None => {
                 zip_name = format!("{}-cablecopy.zip", self.host);
-                self.roots
-                    .iter()
-                    .try_for_each(|r| zip_entries(&r.path, &r.name, &mut entries))
+                self.live()
+                    .roots()
+                    .try_for_each(|r| node_zip_entries(&r.node, &r.name, &mut entries))
             }
         };
         if let Err(e) = built {
@@ -1272,7 +1491,7 @@ impl WebServer {
             w.flush()?;
             return Ok(ctx.keep);
         }
-        let files = entries.iter().filter(|e| e.path.is_some()).count();
+        let files = entries.iter().filter(|e| e.src.is_some()).count();
         let t = self.track(format!("{zip_name} ({files} files)"), ctx.peer, false, len);
         let r = {
             let mut out = BufWriter::with_capacity(
@@ -1303,8 +1522,9 @@ impl WebServer {
     ) -> io::Result<bool> {
         // Until the body has been read, an error reply must close.
         ctx.keep = false;
-        let Some(dir) = &self.upload_dir else {
-            return self.text(w, ctx, 403, "uploads are turned off (--no-upload)");
+        let live = self.live();
+        let Some(dir) = &live.upload_dir else {
+            return self.text(w, ctx, 403, "uploads are turned off on the other computer");
         };
         let Some(len) = req.content_length() else {
             return self.text(w, ctx, 411, "Content-Length required");
@@ -1432,7 +1652,7 @@ impl WebServer {
             }
             drop(f);
             let _g = self.rename_lock.lock().unwrap();
-            let fin = match self.on_exist {
+            let fin = match live.on_exist {
                 OnExist::Overwrite => dest.clone(),
                 OnExist::Skip if same_file(&dest, &tmp, mtime) => {
                     fs::remove_file(&tmp)?;
@@ -1458,6 +1678,14 @@ impl WebServer {
             // A chunked upload is logged once, for the whole file.
             Ok(Some(_)) if chunk.is_some() => {
                 let secs = started.map_or(0.0, |s| s.elapsed().as_secs_f64());
+                self.remember(Finished {
+                    name: rel.to_string(),
+                    peer: ctx.peer.to_string(),
+                    upload: true,
+                    bytes: total,
+                    secs,
+                    error: None,
+                });
                 self.log(format!(
                     "\u{2191} {rel} ({}) from {} in {secs:.2}s: {:.2} Gb/s (resumable upload)",
                     human_bytes(total),
@@ -1591,8 +1819,9 @@ impl WebServer {
     /// `GET /api/upload?path=REL&batch=B&id=ID`: bytes of a resumable
     /// upload already here, as `{"have": N}`.
     fn upload_status(&self, req: &Req, w: &mut TcpStream, ctx: &Ctx) -> io::Result<bool> {
-        let Some(dir) = &self.upload_dir else {
-            return self.text(w, ctx, 403, "uploads are turned off (--no-upload)");
+        let live = self.live();
+        let Some(dir) = &live.upload_dir else {
+            return self.text(w, ctx, 403, "uploads are turned off on the other computer");
         };
         let Some(id) = req.q("id").filter(|i| valid_id(i)) else {
             return self.text(w, ctx, 400, "bad id");
@@ -1643,7 +1872,7 @@ impl WebServer {
         let Some((top, rest)) = rel.split_once('/') else {
             return Ok(rel.to_string());
         };
-        if self.on_exist != OnExist::Rename {
+        if self.live().on_exist != OnExist::Rename {
             return Ok(rel.to_string());
         }
         let mut b = self.batches.lock().unwrap();
@@ -1726,27 +1955,24 @@ impl WebServer {
     /// folder itself or the list of shares. Returns (path, items) or `None`
     /// if it is not a folder we share.
     fn ls(&self, segs: Option<&[String]>) -> Option<(Vec<String>, Vec<Item>)> {
+        let live = self.live();
         let segs: Vec<String> = match segs {
             Some(s) => s.to_vec(),
-            None if self.roots.len() == 1 && self.roots[0].dir => {
-                vec![self.roots[0].name.clone()]
-            }
-            None => vec![],
+            None => live.single().iter().map(|r| r.name.clone()).collect(),
         };
         if segs.is_empty() {
             let mut budget = SIZE_BUDGET;
-            let items = self
-                .roots
-                .iter()
-                .filter_map(|r| item(&r.path, r.name.clone(), &mut budget))
+            let items = live
+                .roots()
+                .filter_map(|r| node_item(&r.node, r.name.clone(), &mut budget))
                 .collect();
             return Some((segs, items));
         }
-        let (p, _) = self.resolve(&segs).ok()?;
-        if !p.is_dir() {
+        let (n, _) = self.resolve(&segs).ok()?;
+        if !n.is_dir() {
             return None;
         }
-        Some((segs, dir_items(&p)))
+        Some((segs, node_items(&n)))
     }
 
     fn ls_json(&self, ctx: &Ctx, path: &[String], items: &[Item]) -> serde_json::Value {
@@ -1761,11 +1987,14 @@ impl WebServer {
             .collect();
         // This folder relative to the upload folder, when it is inside it:
         // uploads from this page go here.
-        let up = self.upload_dir.as_ref().and_then(|d| {
+        let live = self.live();
+        let up = live.upload_dir.as_ref().and_then(|d| {
             if path.is_empty() {
                 return None;
             }
-            let (p, _) = self.resolve(path).ok()?;
+            let Ok((Node::Disk(p), _)) = self.resolve(path) else {
+                return None;
+            };
             let rel = p.strip_prefix(d).ok()?;
             let parts: Vec<String> = rel
                 .components()
@@ -1773,10 +2002,21 @@ impl WebServer {
                 .collect();
             Some(parts.join("/"))
         });
+        let upload = live.upload_dir.as_ref().map(|d| {
+            serde_json::json!({
+                "dir": show_path(d),
+                "onExist": match live.on_exist {
+                    OnExist::Rename => "rename",
+                    OnExist::Skip => "skip",
+                    OnExist::Overwrite => "overwrite",
+                },
+            })
+        });
         serde_json::json!({
             "path": path,
             "up": up,
-            "single": self.roots.len() == 1 && self.roots[0].dir,
+            "upload": upload,
+            "single": live.single().is_some(),
             "items": items,
             "link": self.link(ctx),
         })
@@ -1906,21 +2146,10 @@ impl WebServer {
                 })
             })
             .collect();
-        let upload = self.upload_dir.as_ref().map(|d| {
-            serde_json::json!({
-                "dir": show_path(d),
-                "onExist": match self.on_exist {
-                    OnExist::Rename => "rename",
-                    OnExist::Skip => "skip",
-                    OnExist::Overwrite => "overwrite",
-                },
-            })
-        });
         let boot = serde_json::json!({
             "host": self.host,
             "key": self.key_for_page(ctx),
             "ls": self.ls_json(ctx, &path, &items),
-            "upload": upload,
             "apps": apps,
         });
         // Safe inside <script>: no "<" at all (JSON allows < in strings).
@@ -1995,10 +2224,10 @@ impl WebServer {
             if n.contains(['/', '\\']) {
                 return self.text(w, ctx, 404, "not found");
             }
-            let Ok((p, _)) = self.resolve(&segs) else {
+            let Ok((node, _)) = self.resolve(&segs) else {
                 return self.text(w, ctx, 404, "not found");
             };
-            if let Err(e) = zip_entries(&p, n, &mut entries) {
+            if let Err(e) = node_zip_entries(&node, n, &mut entries) {
                 return self.text(w, ctx, 500, &format!("cannot read {n}: {e}"));
             }
         }

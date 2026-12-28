@@ -8,18 +8,37 @@
 //! records are added only where a size, offset or count needs them, so small
 //! archives stay plain ZIP.
 
+use crate::dropped::DropTree;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Where a file's contents are.
+#[derive(Clone)]
+pub enum FileSource {
+    Disk(PathBuf),
+    /// A dropped file: the tree and its number there.
+    Dropped(Arc<DropTree>, usize),
+}
+
+impl FileSource {
+    fn open(&self) -> io::Result<Box<dyn Read>> {
+        Ok(match self {
+            FileSource::Disk(p) => Box::new(File::open(p)?),
+            FileSource::Dropped(t, i) => Box::new(t.reader(*i, 0, t.nodes[*i].entry.size)),
+        })
+    }
+}
+
 /// One archive member.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ZipEntry {
     /// '/'-separated path inside the archive; directories end with '/'.
     pub name: String,
     /// File to read; `None` for a directory.
-    pub path: Option<PathBuf>,
+    pub src: Option<FileSource>,
     pub size: u64,
     /// Modification time, seconds since the Unix epoch (UTC).
     pub mtime: u64,
@@ -27,7 +46,7 @@ pub struct ZipEntry {
 
 impl ZipEntry {
     fn is_dir(&self) -> bool {
-        self.path.is_none()
+        self.src.is_none()
     }
 }
 
@@ -307,11 +326,11 @@ pub fn write_zip(entries: &[ZipEntry], out: &mut impl Write) -> io::Result<()> {
     let mut buf = vec![0u8; 1 << 20];
     for (e, l) in entries.iter().zip(&lay) {
         out.write_all(&local_header(e, l))?;
-        let Some(p) = &e.path else {
+        let Some(src) = &e.src else {
             crcs.push(0);
             continue;
         };
-        let mut f = File::open(p)?;
+        let mut f = src.open()?;
         let mut h = crc32fast::Hasher::new();
         let mut left = e.size;
         while left > 0 {
@@ -320,7 +339,7 @@ pub fn write_zip(entries: &[ZipEntry], out: &mut impl Write) -> io::Result<()> {
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    format!("{} shrank while being sent", p.display()),
+                    format!("{} shrank while being sent", e.name),
                 ));
             }
             h.update(&buf[..n]);
@@ -369,7 +388,7 @@ mod tests {
     fn zip64_thresholds() {
         let e = |size| ZipEntry {
             name: "big".into(),
-            path: Some("x".into()),
+            src: Some(FileSource::Disk("x".into())),
             size,
             mtime: 0,
         };

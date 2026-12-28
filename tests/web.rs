@@ -370,7 +370,7 @@ fn zip64_end_records_for_many_entries() {
     let entries: Vec<ZipEntry> = (0..70_000)
         .map(|i| ZipEntry {
             name: format!("d/{i}"),
-            path: Some(one.clone()),
+            src: Some(cablecopy::zipstream::FileSource::Disk(one.clone())),
             size: 1,
             mtime: 1_797_417_042,
         })

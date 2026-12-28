@@ -10,21 +10,22 @@
 //! A browser cannot hand native file paths to a page, so "Choose files"
 //! asks the app to open the OS file dialog (osascript on macOS, WinForms
 //! through PowerShell on Windows, zenity or kdialog on Linux) and gets the
-//! paths back. Drag and drop works too, as a fallback: the dropped files
-//! are uploaded into a staging folder first and sent from there.
+//! paths back. Drag and drop works too, without a copy: while the page is
+//! open, the app asks it for the parts of the files as it needs them (see
+//! [`cablecopy::dropped`]).
 
 use anyhow::{bail, Context, Result};
 use cablecopy::auth::{self, Auth, PeerRec};
 use cablecopy::client::{self, Security, SendOptions, DEFAULT_STREAMS};
 use cablecopy::connect::{self, Target};
 use cablecopy::discovery::{self, Beacon};
+use cablecopy::dropped::{DroppedFile, Hub};
 use cablecopy::netif;
 use cablecopy::plan::DEFAULT_CHUNK_SIZE;
 use cablecopy::proto;
-use cablecopy::sanitize::safe_join;
 use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION};
 use cablecopy::util::{hostname, random_bytes, show_path};
-use cablecopy::web::{self, read_request, Req, WebConfig, WebServer};
+use cablecopy::web::{self, read_request, Req, Settings, Share, WebConfig, WebServer};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -43,6 +44,12 @@ const LOG_LINES: usize = 200;
 const JOBS_KEPT: usize = 30;
 /// A peer not heard from for this long leaves the list.
 const PEER_TTL: Duration = Duration::from_secs(12);
+/// Largest list of dropped files (about a million of them).
+const DROP_MAX: u64 = 256 << 20;
+/// How long the page waits for work when it has nothing else to do, and
+/// after it has just delivered something.
+const DROP_IDLE: Duration = Duration::from_secs(20);
+const DROP_NEXT: Duration = Duration::from_millis(300);
 /// A file dialog left open this long is closed.
 pub const PICK_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -61,8 +68,6 @@ pub struct AppConfig {
     pub auth: Arc<Auth>,
     /// Look for peers and announce this receiver (off in tests).
     pub discovery: bool,
-    /// Dropped files are uploaded here before they are sent.
-    pub stage_root: PathBuf,
     /// Command for the doctor panel; empty turns it off.
     pub doctor_cmd: Vec<String>,
     /// cablecopy binaries offered by "Share via browser", as (name, file).
@@ -82,6 +87,12 @@ struct Seen {
     /// The receiver's identity, from a hello (None until probed / old peer).
     id: Option<[u8; 32]>,
     probed: bool,
+}
+
+/// Where a send reads its files.
+enum Src {
+    Disk(client::Collected),
+    Dropped(Arc<cablecopy::dropped::DropTree>),
 }
 
 /// Listeners that can be stopped (std's accept cannot be interrupted, so
@@ -192,10 +203,20 @@ struct Sharing {
     ls: Listeners,
     /// The same on port 80, if that could be bound.
     short: Option<Listeners>,
-    roots: Vec<PathBuf>,
     /// This machine's mDNS name, once it is known to resolve to a link
     /// address here.
     mdns: Arc<Mutex<Option<String>>>,
+}
+
+/// What "Share via browser" shares and how, also while it is off.
+#[derive(Clone)]
+struct ShareSet {
+    /// With a number the page knows them by. Empty: the receive folder.
+    items: Vec<(u64, Share)>,
+    uploads: bool,
+    /// Ask for a key on a direct cable too.
+    with_key: bool,
+    on_exist: OnExist,
 }
 
 /// A pairing code shown here, waiting for the other machine.
@@ -299,6 +320,10 @@ pub struct App {
     next_job: AtomicU64,
     doctor: Mutex<Doctor>,
     share: Mutex<Option<Sharing>>,
+    /// Locked before `share` where both are.
+    share_set: Mutex<ShareSet>,
+    next_share: AtomicU64,
+    drops: Hub,
     pairing: Mutex<Option<PairShow>>,
     /// A file dialog is open (one at a time).
     picking: AtomicBool,
@@ -319,12 +344,23 @@ fn now_hms() -> String {
 
 /// Body of a POST: JSON, at most 1 MiB.
 fn read_json_body<T: for<'a> Deserialize<'a>>(req: &Req, r: &mut impl Read) -> Result<T, String> {
+    read_json_upto(1 << 20, req, r)
+}
+
+fn read_json_upto<T: for<'a> Deserialize<'a>>(
+    max: u64,
+    req: &Req,
+    r: &mut impl Read,
+) -> Result<T, String> {
     let n = req.content_length().unwrap_or(0);
-    if n > 1 << 20 {
+    if n > max {
         return Err("request too large".into());
     }
-    let mut b = vec![0u8; n as usize];
-    r.read_exact(&mut b).map_err(|e| e.to_string())?;
+    let mut b = Vec::new();
+    r.take(n).read_to_end(&mut b).map_err(|e| e.to_string())?;
+    if b.len() as u64 != n {
+        return Err("request cut short".into());
+    }
     if b.is_empty() {
         b = b"{}".to_vec();
     }
@@ -363,8 +399,9 @@ struct SendReq {
     to: String,
     #[serde(default)]
     paths: Vec<String>,
+    /// Dropped files, by the number `/api/drop` gave.
     #[serde(default)]
-    staged: Option<String>,
+    drop: Option<u64>,
     #[serde(default)]
     encrypt: bool,
     #[serde(default)]
@@ -383,16 +420,41 @@ struct PickReq {
     folder: bool,
 }
 
-#[derive(Deserialize)]
+/// Changes to "Share via browser"; what is left out stays as it is.
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct ShareReq {
-    on: bool,
-    #[serde(default)]
-    paths: Vec<String>,
+    on: Option<bool>,
+    /// Files and folders to add.
+    add: Vec<String>,
+    /// Dropped files to add, by the number `/api/drop` gave.
+    drop: Option<u64>,
+    /// Number of an item to take off the list.
+    remove: Option<u64>,
+    uploads: Option<bool>,
+    with_key: Option<bool>,
+    on_exist: Option<String>,
 }
 
-/// A staging batch name: letters and digits only.
-fn batch_ok(b: &str) -> bool {
-    (4..=40).contains(&b.len()) && b.bytes().all(|c| c.is_ascii_alphanumeric())
+#[derive(Deserialize)]
+struct DropReq {
+    page: String,
+    #[serde(default)]
+    files: Vec<DroppedFile>,
+    #[serde(default)]
+    dirs: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DropFailReq {
+    page: String,
+    id: u64,
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct PageReq {
+    page: String,
 }
 
 impl App {
@@ -415,6 +477,14 @@ impl App {
             next_job: AtomicU64::new(1),
             doctor: Mutex::default(),
             share: Mutex::default(),
+            share_set: Mutex::new(ShareSet {
+                items: vec![],
+                uploads: true,
+                with_key: false,
+                on_exist: OnExist::Rename,
+            }),
+            next_share: AtomicU64::new(1),
+            drops: Hub::default(),
             pairing: Mutex::default(),
             picking: AtomicBool::new(false),
             quit: AtomicBool::new(false),
@@ -771,36 +841,34 @@ impl App {
             "" | "receiver" => None,
             s => Some(OnExist::parse(s).ok_or_else(|| format!("unknown on-exist {s:?}"))?),
         };
-        let mut staged_dir = None;
-        let paths: Vec<PathBuf> = match &r.staged {
-            Some(b) => {
-                if !batch_ok(b) {
-                    return Err("bad batch".into());
-                }
-                let d = self.cfg.stage_root.join(b);
-                let v: Vec<PathBuf> = fs::read_dir(&d)
-                    .map_err(|e| format!("staged files: {e}"))?
-                    .flatten()
-                    .map(|e| e.path())
-                    .collect();
-                staged_dir = Some(d);
-                v
+        let (entries, names, src): (Vec<proto::Entry>, Vec<String>, Src) = match r.drop {
+            Some(id) => {
+                let t = self.drops.take(id)?;
+                let names = t.tops().map(|n| n.entry.path.clone()).collect();
+                (t.entries(), names, Src::Dropped(t))
             }
-            None => r.paths.iter().map(PathBuf::from).collect(),
+            None => {
+                let paths: Vec<PathBuf> = r.paths.iter().map(PathBuf::from).collect();
+                if paths.is_empty() {
+                    return Err("nothing to send: choose files or folders first".into());
+                }
+                let mut c = client::collect(&paths).map_err(|e| format!("{e:#}"))?;
+                let names = paths
+                    .iter()
+                    .map(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.display().to_string())
+                    })
+                    .collect();
+                (std::mem::take(&mut c.entries), names, Src::Disk(c))
+            }
         };
-        if paths.is_empty() {
-            return Err("nothing to send: choose files or folders first".into());
-        }
-        let c = client::collect(&paths).map_err(|e| format!("{e:#}"))?;
-        let total: u64 = c.entries.iter().map(|e| e.size).sum();
-        let files = c.entries.iter().filter(|e| !e.dir).count();
-        let label = if paths.len() == 1 {
-            paths[0]
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| paths[0].display().to_string())
-        } else {
-            format!("{} items", paths.len())
+        let total: u64 = entries.iter().map(|e| e.size).sum();
+        let files = entries.iter().filter(|e| !e.dir).count();
+        let label = match &names[..] {
+            [one] => one.clone(),
+            _ => format!("{} items", names.len()),
         };
         let opts = SendOptions {
             addr: targets
@@ -848,50 +916,16 @@ impl App {
         }
         let id = job.id;
         std::thread::spawn(move || {
-            let res = client::send_collected(&opts, c)
+            let res = match src {
+                Src::Disk(c) => client::send_collected(&opts, client::Collected { entries, ..c }),
+                Src::Dropped(t) => client::send_from(&opts, entries, t),
+            };
+            let res = res
                 .map(|st| crate::send_report(&st).trim_end().to_string())
                 .map_err(|e| format!("{e:#}"));
             *job.end.lock().unwrap() = Some((Instant::now(), res));
-            if let Some(d) = staged_dir {
-                let _ = fs::remove_dir_all(d);
-            }
         });
         Ok(id)
-    }
-
-    /// PUT /api/stage?batch=..&path=..&mtime=..: one dropped file.
-    fn stage(&self, req: &Req, r: &mut impl Read) -> Result<(), String> {
-        let n = req.content_length().ok_or("length required")?;
-        let batch = req.q("batch").unwrap_or("");
-        let rel = req.q("path").unwrap_or("");
-        let dst = if batch_ok(batch) {
-            safe_join(&self.cfg.stage_root.join(batch), rel)
-        } else {
-            Err("bad batch".into())
-        };
-        let dst = match dst {
-            Ok(d) => d,
-            Err(e) => {
-                // Read the body anyway, so the browser sees the answer
-                // rather than a reset connection.
-                let _ = io::copy(&mut r.take(n.min(64 << 20)), &mut io::sink());
-                return Err(e);
-            }
-        };
-        if let Some(p) = dst.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        let mut f = fs::File::create(&dst).map_err(|e| e.to_string())?;
-        let got = io::copy(&mut r.take(n), &mut f).map_err(|e| e.to_string())?;
-        if got != n {
-            let _ = fs::remove_file(&dst);
-            return Err("upload cut short".into());
-        }
-        if let Some(ms) = req.q("mtime").and_then(|m| m.parse::<u64>().ok()) {
-            let t = std::time::UNIX_EPOCH + Duration::from_millis(ms);
-            let _ = f.set_modified(t);
-        }
-        Ok(())
     }
 
     // ---- file dialog ----------------------------------------------------
@@ -989,29 +1023,88 @@ impl App {
 
     // ---- share via browser ----------------------------------------------
 
-    fn share_on(self: &Arc<Self>, paths: Vec<String>) -> Result<(), String> {
+    fn share_settings(&self, set: &ShareSet) -> Result<Settings, String> {
+        let dir = self.recv_dir.lock().unwrap().clone();
+        let mut shares: Vec<Share> = set.items.iter().map(|(_, s)| s.clone()).collect();
+        if shares.is_empty() {
+            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            shares.push(Share::Path(dir.clone()));
+        }
+        Ok(Settings {
+            shares,
+            upload_dir: set.uploads.then_some(dir),
+            open_on_cable: self.cfg.bind.is_none() && !set.with_key,
+            on_exist: set.on_exist,
+        })
+    }
+
+    /// Change what is shared, or how, or turn sharing on or off. A change
+    /// applies at once when sharing is on. After an error nothing has
+    /// changed.
+    fn share(self: &Arc<Self>, q: ShareReq) -> Result<(), String> {
+        let mut cur = self.share_set.lock().unwrap();
+        let mut set = cur.clone();
+        for p in q.add {
+            let path = PathBuf::from(p.trim());
+            fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let there = |s: &Share| matches!(s, Share::Path(have) if *have == path);
+            if !set.items.iter().any(|(_, s)| there(s)) {
+                let id = self.next_share.fetch_add(1, Ordering::Relaxed);
+                set.items.push((id, Share::Path(path)));
+            }
+        }
+        if let Some(d) = q.drop {
+            let t = self.drops.take(d)?;
+            for n in t.tops() {
+                let id = self.next_share.fetch_add(1, Ordering::Relaxed);
+                set.items
+                    .push((id, Share::Dropped(t.clone(), n.entry.path.clone())));
+            }
+        }
+        if let Some(id) = q.remove {
+            set.items.retain(|(i, _)| *i != id);
+        }
+        set.uploads = q.uploads.unwrap_or(set.uploads);
+        set.with_key = q.with_key.unwrap_or(set.with_key);
+        if let Some(e) = q.on_exist {
+            set.on_exist = OnExist::parse(&e).ok_or_else(|| format!("unknown on-exist {e:?}"))?;
+        }
+        if q.on == Some(false) {
+            if self.share.lock().unwrap().take().is_some() {
+                self.logln("stopped sharing via browser".into());
+            }
+        } else {
+            self.share_apply(&set, q.on == Some(true))?;
+        }
+        *cur = set;
+        Ok(())
+    }
+
+    /// Use `set` if sharing is on, or turn it on with it.
+    fn share_apply(self: &Arc<Self>, set: &ShareSet, start: bool) -> Result<(), String> {
         let mut sh = self.share.lock().unwrap();
-        if sh.is_some() {
+        if let Some(s) = sh.as_ref() {
+            return s
+                .web
+                .set(self.share_settings(set)?)
+                .map_err(|e| e.to_string());
+        }
+        if !start {
             return Ok(());
         }
-        let dir = self.recv_dir.lock().unwrap().clone();
-        let roots: Vec<PathBuf> = if paths.is_empty() {
-            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            vec![dir.clone()]
-        } else {
-            paths.into_iter().map(PathBuf::from).collect()
-        };
+        let first = self.share_settings(set)?;
         let w = WebServer::new(WebConfig {
-            roots: roots.clone(),
-            upload_dir: Some(dir),
+            roots: vec![],
+            upload_dir: None,
             key: web::new_key(),
-            open_on_cable: self.cfg.bind.is_none(),
+            open_on_cable: first.open_on_cable,
             apps: self.cfg.apps.clone(),
             from_app: true,
-            on_exist: OnExist::Rename,
+            on_exist: first.on_exist,
             log: self.logger(),
         })
         .map_err(|e| e.to_string())?;
+        w.set(first).map_err(|e| e.to_string())?;
         let w2 = w.clone();
         let ls = listen(
             self.cfg.web_port,
@@ -1063,16 +1156,35 @@ impl App {
             web: w,
             ls,
             short,
-            roots,
             mdns,
         });
         Ok(())
     }
 
     fn share_json(&self) -> Value {
+        let set = self.share_set.lock().unwrap();
+        let dir = show_path(&self.recv_dir.lock().unwrap());
+        let items: Vec<Value> = set
+            .items
+            .iter()
+            .map(|(id, s)| match s {
+                Share::Path(p) => json!({"id": id, "name": show_path(p)}),
+                Share::Dropped(t, name) => {
+                    let n = t.find(name).map(|i| &t.nodes[i]);
+                    json!({
+                        "id": id, "name": name, "dropped": true, "gone": t.gone(),
+                        "files": n.map(|n| n.files), "bytes": n.map(|n| n.bytes),
+                    })
+                }
+            })
+            .collect();
+        let mut out = json!({
+            "on": false, "items": items, "dir": dir, "uploads": set.uploads,
+            "with_key": set.with_key, "on_exist": set.on_exist.as_str(),
+        });
         let sh = self.share.lock().unwrap();
         let Some(s) = sh.as_ref() else {
-            return json!({"on": false});
+            return out;
         };
         let key = s.web.key().to_string();
         // IPv4 only: a browser cannot use an IPv6 link-local address (no
@@ -1110,7 +1222,22 @@ impl App {
             .collect();
         // For docs or a device on the same link: phones rarely are on it.
         let qr = first.map(|u| web::qr_svg(&u));
-        json!({"on": true, "key": asks.then_some(key), "urls": urls, "qr": qr, "roots": s.roots.iter().map(|r| show_path(r)).collect::<Vec<_>>(), "active": active})
+        let recent: Vec<Value> = s
+            .web
+            .recent()
+            .iter()
+            .map(|f| {
+                json!({"name": f.name, "upload": f.upload, "bytes": f.bytes,
+                       "secs": f.secs, "error": f.error, "peer": f.peer})
+            })
+            .collect();
+        out["on"] = true.into();
+        out["key"] = json!(asks.then_some(key));
+        out["urls"] = json!(urls);
+        out["qr"] = json!(qr);
+        out["active"] = json!(active);
+        out["recent"] = json!(recent);
+        out
     }
 
     // ---- HTTP -----------------------------------------------------------
@@ -1177,8 +1304,14 @@ impl App {
         if !ct_eq(req.header("x-token").unwrap_or(""), &self.token) {
             return respond(&mut w, 401, "text/plain", b"bad token");
         }
+        let page = req.q("page").unwrap_or("");
         let res: Result<Value, String> = match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/state") => Ok(self.state()),
+            ("GET", "/api/state") => {
+                self.drops.alive(page);
+                let mut v = self.state();
+                v["drops"] = json!(self.drops.in_use(page));
+                Ok(v)
+            }
             ("POST", "/api/receive") => read_json_body::<ReceiveReq>(&req, &mut r).and_then(|q| {
                 let cur_open = self.receive.lock().unwrap().as_ref().map(|x| x.open);
                 let open = q.open.or(cur_open).unwrap_or(false);
@@ -1194,6 +1327,9 @@ impl App {
                 }
                 if let Some(d) = dir_change {
                     *self.recv_dir.lock().unwrap() = d;
+                    // Uploads go there too.
+                    let set = self.share_set.lock().unwrap();
+                    self.share_apply(&set, false)?;
                 }
                 if q.on {
                     self.start_receive(open)?;
@@ -1212,21 +1348,40 @@ impl App {
             },
             ("POST", "/api/send") => read_json_body::<SendReq>(&req, &mut r)
                 .and_then(|q| self.send(q).map(|id| json!({ "job": id }))),
-            ("PUT", "/api/stage") => self.stage(&req, &mut r).map(|()| json!({})),
-            ("POST", "/api/stage/new") => {
-                let b: String = random_bytes::<10>()
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                Ok(json!({ "batch": b }))
+            ("POST", "/api/drop") => {
+                read_json_upto::<DropReq>(DROP_MAX, &req, &mut r).and_then(|q| {
+                    self.drops
+                        .add(&q.page, q.files, q.dirs)
+                        .map(|id| json!({ "drop": id }))
+                        .map_err(|e| format!("{e:#}"))
+                })
             }
+            ("GET", "/api/drop/next") => {
+                let wait = if req.q("idle").is_some() {
+                    DROP_IDLE
+                } else {
+                    DROP_NEXT
+                };
+                Ok(self.drops.next(page, wait, &|| client_gone(&w)))
+            }
+            ("PUT", "/api/drop/data") => {
+                let id = req.q("id").and_then(|i| i.parse().ok()).unwrap_or(0);
+                let n = req.content_length().unwrap_or(0);
+                self.drops
+                    .deliver(page, id, n, &mut r)
+                    .map(|()| self.drops.next(page, DROP_NEXT, &|| client_gone(&w)))
+            }
+            ("POST", "/api/drop/fail") => read_json_body::<DropFailReq>(&req, &mut r).map(|q| {
+                self.drops.fail(&q.page, q.id, &q.error);
+                json!({})
+            }),
+            ("POST", "/api/drop/close") => read_json_body::<PageReq>(&req, &mut r).map(|q| {
+                self.drops.close(&q.page);
+                json!({})
+            }),
             ("POST", "/api/doctor") => self.run_doctor().map(|()| json!({})),
             ("POST", "/api/share") => read_json_body::<ShareReq>(&req, &mut r).and_then(|q| {
-                if q.on {
-                    self.share_on(q.paths)?;
-                } else if self.share.lock().unwrap().take().is_some() {
-                    self.logln("stopped sharing via browser".into());
-                }
+                self.share(q)?;
                 Ok(self.share_json())
             }),
             ("POST", "/api/jobs/clear") => {
@@ -1487,7 +1642,6 @@ pub struct AppArgs {
 
 pub fn cmd_app(a: AppArgs) -> Result<()> {
     let exe = std::env::current_exe().ok();
-    let stage_root = std::env::temp_dir().join(format!("cablecopy-app-{}", std::process::id()));
     let app = App::new(AppConfig {
         port: a.port,
         dir: a.dir.unwrap_or_else(crate::default_dir),
@@ -1496,7 +1650,6 @@ pub fn cmd_app(a: AppArgs) -> Result<()> {
         web_port: crate::web_port(),
         auth: crate::load_auth()?,
         discovery: true,
-        stage_root: stage_root.clone(),
         doctor_cmd: exe
             .as_ref()
             .map(|e| vec![e.display().to_string(), "doctor".into()])
@@ -1520,7 +1673,6 @@ pub fn cmd_app(a: AppArgs) -> Result<()> {
         std::thread::sleep(Duration::from_millis(200));
     }
     app.stop_receive();
-    let _ = fs::remove_dir_all(&stage_root);
     println!("bye");
     Ok(())
 }
@@ -1560,7 +1712,6 @@ mod tests {
             web_port: 0,
             auth: Arc::new(Auth::ephemeral()),
             discovery: false,
-            stage_root: tmp.path().join("stage"),
             doctor_cmd,
             apps: vec![],
             pick_cmd: vec![],
@@ -1850,55 +2001,113 @@ mod tests {
         );
     }
 
+    /// Files on a page: (path, contents).
+    type PageFiles = Vec<(&'static str, Vec<u8>)>;
+
+    /// Drop `files` on a page of `t`, and answer the app as that page would
+    /// until nothing needs the files any more.
+    fn drop_on(t: &T, page: &'static str, files: PageFiles) -> (u64, std::thread::JoinHandle<()>) {
+        let list: Vec<Value> = files
+            .iter()
+            .map(|(p, b)| json!({"path": p, "size": b.len(), "mtime": 1_700_000_000_000u64}))
+            .collect();
+        let v = t.ok(
+            "POST",
+            "/api/drop",
+            json!({"page": page, "files": list, "dirs": ["drop/empty"]}),
+        );
+        let (port, tok) = (t.port, t.app.token().to_string());
+        let h = std::thread::spawn(move || {
+            let call = |m: &str, path: String, b: &[u8]| -> Value {
+                let (c, s) = http(port, m, &path, &[("X-Token", &tok)], b);
+                assert_eq!(c, 200, "{path}: {s}");
+                serde_json::from_str(&s).unwrap()
+            };
+            let next = format!("/api/drop/next?page={page}&idle=1");
+            let mut v = call("GET", next.clone(), b"");
+            while v["end"] != true {
+                let Some(id) = v["id"].as_u64() else {
+                    v = call("GET", next.clone(), b"");
+                    continue;
+                };
+                let mut b = Vec::new();
+                for p in v["pieces"].as_array().unwrap() {
+                    let n = |i: usize| p[i].as_u64().unwrap() as usize;
+                    b.extend_from_slice(&files[n(0)].1[n(1)..n(1) + n(2)]);
+                }
+                v = call("PUT", format!("/api/drop/data?page={page}&id={id}"), &b);
+            }
+        });
+        (v["drop"].as_u64().unwrap(), h)
+    }
+
+    fn some_files() -> PageFiles {
+        let big: Vec<u8> = (0..20u32 << 20).map(|i| (i ^ (i >> 9)) as u8).collect();
+        vec![
+            ("drop/sub/b.txt", b"bb".to_vec()),
+            ("drop/a.txt", b"aaa".to_vec()),
+            ("drop/big.bin", big),
+            ("drop/zero", vec![]),
+        ]
+    }
+
     #[test]
-    fn dropped_files_are_staged_then_sent() {
+    fn dropped_files_are_sent_without_a_copy() {
         let (a, b) = (app(), app());
         let to = a.receive(true);
-        let batch = b.ok("POST", "/api/stage/new", Value::Null)["batch"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let tok = b.app.token().to_string();
-        let put = |path: &str, body: &[u8]| {
-            http(
-                b.port,
-                "PUT",
-                &format!("/api/stage?batch={batch}&path={path}&mtime=1700000000000"),
-                &[("X-Token", &tok)],
-                body,
-            )
-            .0
-        };
-        assert_eq!(put("drop%2Fa.txt", b"aaa"), 200);
-        assert_eq!(put("drop%2Fsub%2Fb.txt", b"bb"), 200);
-        assert_eq!(put("..%2Fescape.txt", b"x"), 400);
-        assert_eq!(
-            http(
-                b.port,
-                "PUT",
-                "/api/stage?batch=..&path=a",
-                &[("X-Token", &tok)],
-                b"x"
-            )
-            .0,
-            400
-        );
-        let staged = b.app.cfg.stage_root.join(&batch);
-        let mt = fs::metadata(staged.join("drop/a.txt"))
-            .unwrap()
-            .modified()
-            .unwrap();
-        assert_eq!(
-            mt,
-            std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
-        );
-        let v = b.ok("POST", "/api/send", json!({"to": to, "staged": batch}));
+        let files = some_files();
+        let (id, page) = drop_on(&b, "pageAAAA", files.clone());
+        let v = b.ok("POST", "/api/send", json!({"to": to, "drop": id}));
         let j = b.wait_job(v["job"].as_u64().unwrap());
         assert_eq!(j["state"], "done", "{j}");
-        let rx = a.app.recv_dir.lock().unwrap().join("drop");
-        assert_eq!(fs::read(rx.join("a.txt")).unwrap(), b"aaa");
-        assert_eq!(fs::read(rx.join("sub/b.txt")).unwrap(), b"bb");
-        assert!(!staged.exists(), "staging folder left behind");
+        assert_eq!((&j["label"], &j["files"]), (&json!("drop"), &json!(4)));
+        page.join().unwrap();
+        let rx = a.app.recv_dir.lock().unwrap().clone();
+        for (p, want) in &files {
+            assert!(fs::read(rx.join(p)).unwrap() == *want, "{p}");
+        }
+        assert!(rx.join("drop/empty").is_dir());
+        let mt = fs::metadata(rx.join("drop/a.txt")).unwrap().modified();
+        assert_eq!(
+            mt.unwrap(),
+            std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+        );
+        // A drop is used once.
+        let (c, _) = b.api("POST", "/api/send", json!({"to": to, "drop": id}));
+        assert_eq!(c, 400);
+        // Dropped again: compared with what is there, and not sent.
+        let (id, page) = drop_on(&b, "pageAAAA", files);
+        let v = b.ok(
+            "POST",
+            "/api/send",
+            json!({"to": to, "drop": id, "on_exist": "skip"}),
+        );
+        let j = b.wait_job(v["job"].as_u64().unwrap());
+        assert_eq!(
+            (&j["state"], &j["sent"]),
+            (&json!("done"), &json!(0)),
+            "{j}"
+        );
+        page.join().unwrap();
+    }
+
+    #[test]
+    fn a_closed_page_fails_the_send() {
+        let (a, b) = (app(), app());
+        let to = a.receive(true);
+        let v = b.ok(
+            "POST",
+            "/api/drop",
+            json!({"page": "pageBBBB", "files": [{"path": "x", "size": 5}]}),
+        );
+        let v = b.ok("POST", "/api/send", json!({"to": to, "drop": v["drop"]}));
+        std::thread::sleep(Duration::from_millis(100));
+        b.ok("POST", "/api/drop/close", json!({"page": "pageBBBB"}));
+        let j = b.wait_job(v["job"].as_u64().unwrap());
+        assert_eq!(j["state"], "failed", "{j}");
+        let m = j["message"].as_str().unwrap();
+        assert!(m.contains("closed or reloaded"), "{m}");
+        assert!(!a.app.recv_dir.lock().unwrap().join("x").exists());
     }
 
     #[cfg(unix)]
@@ -1964,6 +2173,110 @@ mod tests {
         assert!(out.contains("cablecopy app window"), "{out}");
         let s = t.ok("POST", "/api/share", json!({"on": false}));
         assert_eq!(s["on"], false);
+    }
+
+    /// GET from the share page, with its key; (head, body).
+    fn share_get(s: &Value, path: &str, hdr: &str) -> (String, Vec<u8>) {
+        let host = s["urls"][0].as_str().unwrap().trim_start_matches("http://");
+        let mut c = TcpStream::connect(host).unwrap();
+        let sep = if path.contains('?') { '&' } else { '?' };
+        write!(
+            c,
+            "GET {path}{sep}k={} HTTP/1.1\r\nHost: x\r\n{hdr}Connection: close\r\n\r\n",
+            s["key"].as_str().unwrap()
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        c.read_to_end(&mut out).unwrap();
+        let at = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (
+            String::from_utf8(out[..at].to_vec()).unwrap(),
+            out[at + 4..].to_vec(),
+        )
+    }
+
+    #[test]
+    fn share_chosen_and_dropped_items() {
+        let t = app();
+        let src = TempDir::new().unwrap();
+        fs::create_dir(src.path().join("pics")).unwrap();
+        fs::write(src.path().join("pics/p.txt"), b"pic").unwrap();
+        let pics = src.path().join("pics");
+        // Chosen before it starts; a path that is not there changes nothing.
+        let s = t.ok("POST", "/api/share", json!({"add": [pics, pics]}));
+        assert_eq!(
+            (&s["on"], s["items"].as_array().unwrap().len()),
+            (&json!(false), 1)
+        );
+        let (c, _) = t.api(
+            "POST",
+            "/api/share",
+            json!({"add": [src.path().join("no")]}),
+        );
+        assert_eq!(c, 400);
+        let s = t.ok("POST", "/api/share", json!({"on": true}));
+        let names = |s: &Value| -> Vec<String> {
+            let (_, b) = share_get(s, "/api/ls", "");
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            let it = v["items"].as_array().unwrap();
+            it.iter().map(|i| i["n"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(names(&s), ["p.txt"]); // the one folder itself, not the receive folder
+
+        // Dropped while it runs.
+        let files = some_files();
+        let big = files[2].1.clone();
+        let (id, page) = drop_on(&t, "pageCCCC", files);
+        let s = t.ok("POST", "/api/share", json!({"drop": id}));
+        assert_eq!(s["items"][1]["files"], 4, "{s}");
+        assert_eq!(names(&s), ["pics", "drop"]);
+        assert!(share_get(&s, "/f/drop/big.bin", "").1 == big);
+        let (h, b) = share_get(&s, "/f/drop/big.bin", "Range: bytes=9000000-9000099\r\n");
+        assert!(h.starts_with("HTTP/1.1 206"), "{h}");
+        assert!(b == big[9_000_000..9_000_100]);
+        let (h, b) = share_get(&s, "/z/drop", "");
+        assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+        let mut z = zip::ZipArchive::new(io::Cursor::new(b)).unwrap();
+        let mut got = Vec::new();
+        z.by_name("drop/big.bin")
+            .unwrap()
+            .read_to_end(&mut got)
+            .unwrap();
+        assert!(got == big);
+        assert!(z.by_name("drop/sub/b.txt").is_ok() && z.by_name("drop/empty/").is_ok());
+        assert!(share_get(&s, "/f/drop/nope", "")
+            .0
+            .starts_with("HTTP/1.1 404"));
+        let s = t.ok("POST", "/api/share", json!({}));
+        assert_eq!(s["recent"][0]["name"], "drop.zip (4 files)", "{s}");
+
+        // The page closes: its items are no longer offered, the rest is.
+        t.ok("POST", "/api/drop/close", json!({"page": "pageCCCC"}));
+        page.join().unwrap();
+        let s = t.ok("POST", "/api/share", json!({}));
+        assert_eq!(s["items"][1]["gone"], true);
+        assert_eq!(names(&s), ["pics"]);
+        assert!(share_get(&s, "/f/drop/a.txt", "")
+            .0
+            .starts_with("HTTP/1.1 404"));
+
+        // Settings change while it runs.
+        let s = t.ok(
+            "POST",
+            "/api/share",
+            json!({"remove": s["items"][1]["id"], "uploads": false, "on_exist": "skip"}),
+        );
+        assert_eq!(
+            (&s["uploads"], &s["on_exist"]),
+            (&json!(false), &json!("skip"))
+        );
+        let (_, b) = share_get(&s, "/api/ls", "");
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["upload"], Value::Null);
+        let s = t.ok("POST", "/api/share", json!({"uploads": true}));
+        let (_, b) = share_get(&s, "/api/ls", "");
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["upload"]["onExist"], "skip");
     }
 
     /// The file dialog: one at a time, closed after the timeout or when
@@ -2088,6 +2401,5 @@ mod tests {
             doctor_line("  [warn] mtu 1500"),
             json!({"level": "warn", "text": "mtu 1500"})
         );
-        assert!(batch_ok("abc123def0") && !batch_ok("../x") && !batch_ok("ab"));
     }
 }

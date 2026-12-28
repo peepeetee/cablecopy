@@ -161,7 +161,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         println!("sharing   {}", cablecopy::util::show_path(r));
     }
     match srv.upload_dir() {
-        Some(d) => println!("uploads   {}", cablecopy::util::show_path(d)),
+        Some(d) => println!("uploads   {}", cablecopy::util::show_path(&d)),
         None => println!("uploads   off"),
     }
     let (short, addrs): (Vec<SocketAddr>, Vec<SocketAddr>) = v4

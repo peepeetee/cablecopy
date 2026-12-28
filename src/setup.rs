@@ -24,6 +24,9 @@ pub const RULE_WEB: &str = "cablecopy-web";
 /// Port 80 for the share page, for this program only: other web servers on
 /// the machine stay as closed as they were.
 pub const RULE_WEB80: &str = "cablecopy-web-80";
+/// Any port for this program: one chosen for the share page is not known
+/// here.
+pub const RULE_WEB_ANY: &str = "cablecopy-web-any-port";
 /// Rules made by `setup` under the former names, usb4xfer and tbxfer: replaced by the
 /// rules above when `setup` runs, removed by `setup --undo`.
 pub const OLD_RULES: [&str; 6] = [
@@ -70,10 +73,12 @@ pub fn short_port_allowed() -> bool {
     if !cfg!(windows) {
         return true;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let name = format!("name={RULE_WEB80}");
+    std::env::current_exe().is_ok_and(|exe| rule_has(RULE_WEB80, &exe.display().to_string()))
+}
+
+/// Whether the firewall rule `name` exists and shows `value`.
+fn rule_has(name: &str, value: &str) -> bool {
+    let name = format!("name={name}");
     Command::new("netsh")
         .args(["advfirewall", "firewall", "show", "rule", &name, "verbose"])
         .output()
@@ -81,8 +86,27 @@ pub fn short_port_allowed() -> bool {
             // Labels are translated, values are not.
             String::from_utf8_lossy(&o.stdout)
                 .to_lowercase()
-                .contains(&exe.display().to_string().to_lowercase())
+                .contains(&value.to_lowercase())
         })
+}
+
+/// `46704-46713`, as firewall rules have it.
+pub fn web_ports() -> String {
+    let p = cablecopy::web::WEB_PORTS;
+    format!("{}-{}", p.start(), p.end())
+}
+
+/// The command to run when the Windows firewall may block a share page on
+/// `port`: `setup` was not run since it allows more than 46704, or by
+/// another copy of the program.
+pub fn port_needs_setup(port: u16) -> Option<String> {
+    if !cfg!(windows) || port == cablecopy::web::WEB_PORT {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?.display().to_string();
+    let ok = (cablecopy::web::WEB_PORTS.contains(&port) && rule_has(RULE_WEB, &web_ports()))
+        || rule_has(RULE_WEB_ANY, &exe);
+    (!ok).then(|| format!("& {} setup", ps_quote(&exe)))
 }
 
 /// The PowerShell script that does the Windows work (run elevated).
@@ -93,9 +117,16 @@ pub fn short_port_allowed() -> bool {
 pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> String {
     let udp = crate::discovery_port(port);
     let mut s = String::from("$ErrorActionPreference = 'Continue'\n");
-    for r in [RULE_TCP, RULE_UDP, RULE_WEB, RULE_WEB80, RULE_DHCP]
-        .iter()
-        .chain(&OLD_RULES)
+    for r in [
+        RULE_TCP,
+        RULE_UDP,
+        RULE_WEB,
+        RULE_WEB80,
+        RULE_WEB_ANY,
+        RULE_DHCP,
+    ]
+    .iter()
+    .chain(&OLD_RULES)
     {
         s += &format!(
             "Remove-NetFirewallRule -DisplayName {} -ErrorAction SilentlyContinue\n",
@@ -103,7 +134,7 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
         );
     }
     if undo {
-        s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80 (and those of the former names usb4xfer and tbxfer)'\n";
+        s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80, cablecopy-web-any-port (and those of the former names usb4xfer and tbxfer)'\n";
         s += "foreach ($x in (Get-NetAdapter)) {\n\
                 $i = Get-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue\n\
                 if ($x.InterfaceDescription -notmatch 'USB4|Thunderbolt' -and -not ($i.InterfaceMetric -eq 1 -and $x.MediaType -eq '802.3')) { continue }\n\
@@ -134,12 +165,17 @@ pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> S
          Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from the other end of a cable'\n\
          New-NetFirewallRule -DisplayName {web80r} -Description 'cablecopy web: address without a port' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web80} -Program {exe} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from the other end of a cable'\n",
+         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from the other end of a cable'\n\
+         New-NetFirewallRule -DisplayName {anyr} -Description 'cablecopy web: a port you choose' \
+         -Direction Inbound -Action Allow -Protocol TCP -LocalPort Any -Program {exe} -RemoteAddress {remote} -Profile Any | Out-Null\n\
+         Write-Output 'added firewall rule {anyn}: inbound TCP on any port (this program only) from the other end of a cable'\n",
+        anyr = ps_quote(RULE_WEB_ANY),
+        anyn = RULE_WEB_ANY,
         web80 = cablecopy::web::SHORT_PORT,
         web80r = ps_quote(RULE_WEB80),
         web80n = RULE_WEB80,
         exe = ps_quote(exe),
-        web = cablecopy::web::WEB_PORT,
+        web = web_ports(),
         webr = ps_quote(RULE_WEB),
         webn = RULE_WEB,
         tcp = ps_quote(RULE_TCP),
@@ -606,12 +642,17 @@ pub fn linux_plan(
             ));
         }
     }
-    let web = crate::web_port();
+    // ufw writes a range with a colon.
+    let web = web_ports();
     let udp = crate::discovery_port(port);
     if fw.ufw {
         let mut lines = Vec::new();
         for net in ["169.254.0.0/16", "fe80::/10"] {
-            for (proto, p) in [("tcp", port), ("udp", udp), ("tcp", web)] {
+            for (proto, p) in [
+                ("tcp", port.to_string()),
+                ("udp", udp.to_string()),
+                ("tcp", web.replace('-', ":")),
+            ] {
                 lines.push(format!(
                     "sudo ufw allow from {net} to any port {p} proto {proto}"
                 ));
@@ -760,6 +801,7 @@ mod tests {
         let all = notes.join("\n");
         assert!(all.contains("sudo ufw allow from 169.254.0.0/16 to any port 46702 proto tcp"));
         assert!(all.contains("sudo ufw allow from fe80::/10 to any port 46703 proto udp"));
+        assert!(all.contains("to any port 46704:46713 proto tcp"));
         assert!(!all.contains("firewall-cmd") && !all.contains("nmcli"));
         // Already fine: nothing to run; firewalld hint names the interface;
         // a missing 169.254 address gets the NetworkManager hint.
@@ -826,7 +868,10 @@ mod tests {
             "-Protocol UDP -LocalPort 46703 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains(
-            "-Protocol TCP -LocalPort 46704 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
+            "-Protocol TCP -LocalPort 46704-46713 -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
+        ));
+        assert!(s.contains(
+            "-LocalPort Any -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10','192.168.67.0/27'"
         ));
         assert!(s.contains("-NetworkCategory Private"));
         assert!(!s.contains("InterfaceMetric"));

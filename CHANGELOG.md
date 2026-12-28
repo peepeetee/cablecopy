@@ -5,6 +5,11 @@
 - Share page: one large choice between loose files and one .zip, at the top of the page. The same choice opens for a folder and for selected items, so a selection can now be fetched with a command too. The page remembers it.
 - Share page: the command is one short line, and shows two progress bars: the whole download, with speed and time left, and the current file.
 - Share page: the other computer chooses where to save. The command for loose files opens the system's folder window (Windows, macOS, and Linux with zenity or kdialog). Untick "Ask where to save" for the folder the terminal is in, as before. For a .zip, the page says how to choose the folder in the browser.
+- The app has an "Easy addresses" switch on "Share via browser": the same as `cablecopy web --dhcp`, so the address to open is `http://192.168.67.1` (or the next free range) instead of `169.254.x.x`. It is off at first and remembered. While it is on, you are asked for administrator approval each time sharing starts; if you decline, the usual addresses are used. It can be changed while sharing, which interrupts transfers in progress.
+- Sharing via browser no longer stops with "port 46704 is in use": the app and `cablecopy web` take the next free port, up to 46713. The addresses, the QR codes and the copy-paste command have the port that is used.
+- The app has a "Port" field to choose the port yourself, also while sharing. It is kept until the app is closed. A chosen port that is taken is refused with a message, not replaced; `cablecopy web --port` does the same now.
+- On Windows, run `cablecopy setup` again: its firewall rules now cover ports 46704 to 46713, and any other port you choose for this program (cable only, as before). Until then the app and `cablecopy web` say so when the firewall may block the port.
+- Two share pages on one computer, both with a key, no longer sign each other's visitors out.
 - A computer whose address just changed (as when `--dhcp` starts) is no longer named twice.
 - `--dhcp`: when it uses another range than `192.168.67.x`, it says that the range is in use, not that one address.
 

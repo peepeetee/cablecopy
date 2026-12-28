@@ -236,6 +236,73 @@ pub fn listen(addr: SocketAddr, ifindex: u32) -> io::Result<Vec<TcpListener>> {
     Ok(vec![TcpListener::bind(addr)?])
 }
 
+/// Keep an accepted connection from the programs we start. On Windows they
+/// get a copy of it otherwise: it then stays open until they end, and is
+/// reset at that moment.
+pub fn keep_from_children(s: &TcpStream) {
+    #[cfg(windows)]
+    let _ = socket2::SockRef::from(s).set_no_inherit(true);
+    let _ = s;
+}
+
+/// Tells the other end that we are done when it is dropped, whoever has a
+/// copy of the connection: a program that is started just between `accept`
+/// and [`keep_from_children`] gets one all the same.
+pub struct SayEnd(Option<TcpStream>);
+
+impl SayEnd {
+    /// Keep it for as long as the connection is served.
+    pub fn of(s: &TcpStream) -> SayEnd {
+        SayEnd(s.try_clone().ok())
+    }
+}
+
+impl Drop for SayEnd {
+    fn drop(&mut self) {
+        if let Some(s) = &self.0 {
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        }
+    }
+}
+
+/// The first of `ports` that can be listened on at all of our addresses,
+/// which `addrs` lists for a port. The caller listens on it next; nothing
+/// keeps the port until then.
+pub fn free_port(
+    ports: &[u16],
+    addrs: impl Fn(u16) -> Vec<(SocketAddr, u32)>,
+) -> Result<u16, String> {
+    let mut why = String::new();
+    for &port in ports {
+        let taken = addrs(port).into_iter().find_map(|(a, i)| {
+            let e = listen(a, i).err()?;
+            // Anything else is about the address, not the port. Windows
+            // refuses the ports it keeps for itself (Hyper-V has some).
+            match e.kind() {
+                io::ErrorKind::AddrInUse => Some(format!(
+                    "port {port} is in use on {}. Choose another port, or none: cablecopy then finds a free one",
+                    netif::host_string(&a)
+                )),
+                io::ErrorKind::PermissionDenied => Some(format!(
+                    "the system does not allow port {port} on {}. Choose another port, or none: cablecopy then finds a free one",
+                    netif::host_string(&a)
+                )),
+                _ => None,
+            }
+        });
+        match taken {
+            None => return Ok(port),
+            Some(w) => why = w,
+        }
+    }
+    Err(match ports {
+        [first, .., last] => {
+            format!("none of the ports {first} to {last} is free. Choose another port")
+        }
+        _ => why,
+    })
+}
+
 /// Waits between attempts when the system is out of network buffers.
 const BUFFER_WAITS_MS: [u64; 5] = [50, 100, 200, 400, 800];
 
@@ -335,6 +402,47 @@ pub fn connect_any(targets: &[Target], timeout: Duration) -> io::Result<(TcpStre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_of_a_connection_does_not_keep_it_open() {
+        use std::io::{Read, Write};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut b, _) = l.accept().unwrap();
+        let _copy = b.try_clone().unwrap();
+        let end = SayEnd::of(&b);
+        b.write_all(b"done").unwrap();
+        drop((b, end));
+        a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut got = String::new();
+        a.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "done");
+    }
+
+    #[test]
+    fn a_started_program_does_not_hold_a_connection() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (b, _) = l.accept().unwrap();
+        keep_from_children(&b);
+        // Runs for some 5 seconds.
+        let mut child = match cfg!(windows) {
+            true => Command::new("ping")
+                .args(["-n", "6", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn(),
+            false => Command::new("sleep").arg("5").spawn(),
+        }
+        .unwrap();
+        drop(b);
+        a.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let end = a.read(&mut [0; 1]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(end.unwrap(), 0);
+    }
     use crate::netif::IfAddr;
     use std::net::TcpListener;
 

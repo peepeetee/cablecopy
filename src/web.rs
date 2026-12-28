@@ -27,6 +27,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Default TCP port for `cablecopy web`.
 pub const WEB_PORT: u16 = 46704;
+/// Tried in turn when no port is asked for.
+pub const WEB_PORTS: std::ops::RangeInclusive<u16> = WEB_PORT..=46713;
 /// Also tried by `cablecopy web`, so the address needs no port.
 pub const SHORT_PORT: u16 = 80;
 /// Digits in a generated access key: short enough to type from another
@@ -208,7 +210,6 @@ pub struct WebServer {
     live: RwLock<Arc<Live>>,
     key: String,
     token: String,
-    cookie: String,
     apps: Vec<(String, PathBuf)>,
     from_app: bool,
     log: Logger,
@@ -903,7 +904,6 @@ impl WebServer {
             live: RwLock::new(Arc::new(live)),
             key: cfg.key,
             token,
-            cookie: "cablecopy_session".into(),
             apps: cfg.apps.clone(),
             from_app: cfg.from_app,
             log: cfg.log,
@@ -1034,6 +1034,8 @@ impl WebServer {
 
     /// Serve one connection (requests until it closes).
     pub fn handle_conn(self: Arc<Self>, s: TcpStream) {
+        crate::connect::keep_from_children(&s);
+        let _end = crate::connect::SayEnd::of(&s);
         let peer = s
             .peer_addr()
             .map(|a| a.ip().to_string())
@@ -1057,7 +1059,7 @@ impl WebServer {
     }
 
     fn authed(&self, req: &Req) -> bool {
-        req.cookie(&self.cookie)
+        req.cookie(&session_cookie(req))
             .is_some_and(|c| key_matches(c, &self.token))
     }
 
@@ -1106,7 +1108,8 @@ impl WebServer {
                     }
                     ctx.set_cookie = Some(format!(
                         "{}={}; Path=/; HttpOnly; SameSite=Strict",
-                        self.cookie, self.token
+                        session_cookie(req),
+                        self.token
                     ));
                     if page && req.method == "GET" {
                         // Drop ?k= from the address bar and history.
@@ -2533,6 +2536,20 @@ fn local_host(host: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && !n.contains('.'))
 }
 
+/// The name of the session cookie. Browsers keep one set of cookies for all
+/// ports of a host, and two share pages may run there: the port is in the
+/// name, unless it is a usual one.
+fn session_cookie(req: &Req) -> String {
+    let port = req
+        .header("host")
+        .and_then(|h| h.trim().rsplit_once(':'))
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    match port {
+        Some(p) if p != WEB_PORT && p != SHORT_PORT => format!("cablecopy_session_{p}"),
+        _ => "cablecopy_session".into(),
+    }
+}
+
 /// A PUT or POST from this page, not from another site: no cross-site
 /// `Sec-Fetch-Site`, and an `Origin` (if any) naming the host asked for
 /// (or `null` with `Sec-Fetch-Site: same-origin`).
@@ -2811,8 +2828,11 @@ mod tests {
         for s in [
             include_str!("app.rs"),
             include_str!("auth.rs"),
+            include_str!("cabledhcp.rs"),
             include_str!("client.rs"),
             include_str!("connect.rs"),
+            include_str!("dhcp.rs"),
+            include_str!("dhcpcli.rs"),
             include_str!("discovery.rs"),
             include_str!("doctor.rs"),
             include_str!("dropped.rs"),

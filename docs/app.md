@@ -15,6 +15,13 @@ when the browser prefers Chinese (any `zh` locale), else in English.
   none chosen it shares the receive folder. The list, uploads on or off, the key
   and what to do with an upload that is already here can be changed while
   sharing. Dropped items are shared while the window is open.
+  "Easy addresses" gives each cable a short address such as
+  `http://192.168.67.1`, as [`cablecopy web --dhcp`](browser-mode.md#the-same-address-every-time---dhcp)
+  does. It is off at first and the choice is remembered. While it is on, you are
+  asked for administrator approval each time sharing starts; without it, the
+  usual addresses are used. Turning it on or off while sharing changes the
+  addresses, which interrupts transfers in progress. `cablecopy app --dhcp-port
+  NAME` limits it to one network port.
 - **Machines on the cable**: every cablecopy receiver discovery finds, with its
   cable, OS, addresses, MTU (and a warning when it does not match), key, and
   whether it is paired with this machine. "Other address" sends anywhere.

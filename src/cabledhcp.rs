@@ -1035,9 +1035,18 @@ pub fn run(
     };
     let mut r = new_run()?;
     // One at a time: a second one would fight over the ports and the cleanup.
-    let Ok(_only_one) = TcpListener::bind((Ipv4Addr::LOCALHOST, CHECK_PORT)) else {
+    // One that was just told to stop may still be cleaning up.
+    let until = Instant::now() + Duration::from_secs(4);
+    let only_one = loop {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, CHECK_PORT)) {
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            r => break r,
+        }
+    };
+    let Ok(_only_one) = only_one else {
         r.tell(Status::Failed {
-            why: "cablecopy web --dhcp is already running on this computer".into(),
+            why: "another cablecopy is already running on this computer and gives out addresses"
+                .into(),
         });
         return Ok(());
     };

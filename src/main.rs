@@ -17,7 +17,6 @@ use cablecopy::neighbors::Neighbors;
 use cablecopy::netif::{self, Iface, Kind};
 use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION, LONG_VERSION};
 use cablecopy::util::{gbps, hostname, human_bytes, parse_size, random_bytes};
-use cablecopy::web::WEB_PORT;
 use cablecopy::{proto, DEFAULT_PORT};
 use clap::{Parser, Subcommand};
 use std::collections::HashSet;
@@ -54,6 +53,11 @@ enum Cmd {
         /// Start receiving right away
         #[arg(long)]
         receive: bool,
+        /// A network port for "Easy addresses" to use, by its name in
+        /// `cablecopy interfaces`; may be repeated [default: every one with
+        /// a cable and no network]
+        #[arg(long, value_name = "NAME")]
+        dhcp_port: Vec<String>,
     },
     /// List network interfaces, flag Thunderbolt/USB4 links
     #[command(alias = "ifaces")]
@@ -125,8 +129,10 @@ enum Cmd {
     Web {
         /// Files and folders to offer [default: the upload folder]
         paths: Vec<PathBuf>,
-        #[arg(long, default_value_t = WEB_PORT)]
-        port: u16,
+        /// Use this port only [default: 46704, or the next free one up to
+        /// 46713]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
         /// Where browser uploads go [default: ~/Downloads/cablecopy]
         #[arg(long)]
         upload_dir: Option<PathBuf>,
@@ -254,11 +260,6 @@ pub(crate) fn discovery_port(_tcp_port: u16) -> u16 {
     discovery::PORT
 }
 
-/// TCP port of `cablecopy web`.
-pub(crate) fn web_port() -> u16 {
-    WEB_PORT
-}
-
 fn main() {
     let cli = Cli::parse();
     let cmd = cli.cmd.unwrap_or(Cmd::App {
@@ -266,6 +267,7 @@ fn main() {
         dir: None,
         no_browser: false,
         receive: false,
+        dhcp_port: vec![],
     });
     let r = match cmd {
         Cmd::App {
@@ -273,11 +275,13 @@ fn main() {
             dir,
             no_browser,
             receive,
+            dhcp_port,
         } => app::cmd_app(app::AppArgs {
             port,
             dir,
             no_browser,
             receive,
+            dhcp_ports: dhcp_port,
         }),
         Cmd::Interfaces { all } => cmd_interfaces(all),
         Cmd::Serve {

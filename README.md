@@ -2,7 +2,7 @@
 
 Fast file transfer between two computers over one USB4 / Thunderbolt or Ethernet cable
 
-Works between macOS and Windows 11 over USB4. The Linux builds and Ethernet cables have not been tested on real hardware yet.
+Works between macOS and Windows 11 over USB4. The Linux builds have not been tested on real hardware yet, and file transfers over an Ethernet cable have not either.
 
 Status: proof of concept, tested on one MacBook Pro (M1 Max) and one ASUS GU605CM. An 8 GiB file goes at about 22 Gb/s from PC to Mac and 9.5 Gb/s from Mac to PC, where the Windows USB4 driver is the limit. All measurements and known limits: [STATUS.md](STATUS.md).
 

@@ -53,8 +53,9 @@ Without it, both computers give themselves a `169.254` address, which can take
 up to a minute and differs between computers. With `--dhcp` this computer is
 `192.168.67.1`, and a small DHCP server gives the other one `192.168.67.2`. The
 other computer needs no cablecopy and no setup, only automatic addressing,
-which is the default. Tested on virtual cables with the DHCP clients of Windows,
-macOS and Linux, not on a real cable yet.
+which is the default. Tried on real cables from one Windows PC, with a Mac on
+USB4 and a Windows laptop on Ethernet at once; started on macOS and Linux only
+on virtual cables.
 
 - **Administrator rights.** cablecopy asks once at each start. A second
   process does the part that needs them and ends with sharing.
@@ -81,6 +82,9 @@ macOS and Linux, not on a real cable yet.
   `172.16.67.1` on the second, then `10.67.67.1`, `192.168.67.5` and so on. The
   addresses are printed with the name of the computer on each cable. Two
   computers on different cables do not reach each other through this one.
+- **On Windows, the `169.254` address of the port goes away** while `--dhcp` runs
+  (Windows drops it when a port gets another address). Until the other computer
+  has its new address, only IPv6 and the `.local` name reach this one.
 - **Already plugged in?** If the other computer does not connect within a few
   seconds, unplug the cable and plug it in again: after a minute without an
   answer computers only ask every few minutes.

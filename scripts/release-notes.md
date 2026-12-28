@@ -1,5 +1,13 @@
 
-Proof of concept, tested on one Apple silicon Mac ↔ Windows 11 pair over USB4. A direct Ethernet cable, the Intel Mac build and the Linux builds have not been tried on real hardware yet.
+## Tested, and not
+
+On one Windows 11 PC with a Mac (Apple silicon) on USB4 and a second Windows laptop on a direct Ethernet cable, both at once: finding and naming both computers, and `--dhcp` giving each an address. Everything else about two cables ran only between simulated computers.
+
+Not tried on real hardware: file transfers over the Ethernet cable, two cables on a Mac or a Linux computer, `--dhcp` started on a Mac or Linux, the Intel Mac build and the Linux builds.
+
+Known with `--dhcp` on Windows: the port's `169.254` address goes away while it runs, so until the other computer has asked for its new address, only IPv6 and the `.local` name work. If that takes long, unplug the cable and plug it in again.
+
+Proof of concept.
 
 | System | File |
 |---|---|

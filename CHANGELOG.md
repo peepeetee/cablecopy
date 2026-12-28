@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- A computer whose address just changed (as when `--dhcp` starts) is no longer named twice.
+- `--dhcp`: when it uses another range than `192.168.67.x`, it says that the range is in use, not that one address.
+
 ## v0.6.0
 
 - Several computers at once: with one on Ethernet and one on Thunderbolt (or two of either), each is now reached on its own cable. Before, both cables looked the same (`169.254.x.x`), so a page or a transfer could go to the wrong one.

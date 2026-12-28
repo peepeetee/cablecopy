@@ -26,13 +26,26 @@ pub const ANY_SERVICE: &str = "_services._dns-sd._udp.local";
 
 /// A question for a PTR record. mDNS and LLMNR share the format.
 pub fn ptr_query(name: &str, id: u16) -> Vec<u8> {
+    query(name, PTR, id)
+}
+
+/// Asks the computer called `host` for its IPv4 or its IPv6 address, over
+/// mDNS (`host.local`) or LLMNR (just `host`). `None` if that cannot be a
+/// computer's name.
+pub fn host_query(host: &str, mdns: bool, v6: bool, id: u16) -> Option<Vec<u8>> {
+    let host = clean(host).filter(|h| h.len() < 64)?;
+    let name = if mdns { host + ".local" } else { host };
+    Some(query(&name, if v6 { AAAA } else { A }, id))
+}
+
+fn query(name: &str, kind: u16, id: u16) -> Vec<u8> {
     let mut b = header(id, 0);
     for label in name.split('.') {
         b.push(label.len() as u8);
         b.extend_from_slice(label.as_bytes());
     }
     b.push(0);
-    b.extend_from_slice(&PTR.to_be_bytes());
+    b.extend_from_slice(&kind.to_be_bytes());
     b.extend_from_slice(&1u16.to_be_bytes());
     b
 }
@@ -240,6 +253,16 @@ mod tests {
             b.extend(d);
         }
         b
+    }
+
+    #[test]
+    fn asking_for_a_known_computer() {
+        let q = host_query("GU605CM", true, false, 1).unwrap();
+        assert_eq!(q[12..], *b"\x07GU605CM\x05local\0\0\x01\0\x01");
+        let q = host_query("my-mac.local", false, true, 1).unwrap();
+        assert_eq!(q[12..], *b"\x06my-mac\0\0\x1c\0\x01");
+        assert_eq!(host_query("169.254.1.2", true, false, 1), None);
+        assert_eq!(host_query(&"\u{e9}".repeat(40), true, false, 1), None);
     }
 
     #[test]

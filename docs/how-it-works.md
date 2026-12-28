@@ -56,7 +56,8 @@ data conns ×N: Hello(v1, session) → Chunk(file, offset, xxh3, payload)* → E
   Windows the system does that by itself; on macOS it is left to the system
   and not tested with two cables.
 - Names: `src/neighbors.rs` takes the addresses on each cable from the system's
-  neighbor table, mDNS and a ping to `ff02::1`, and asks each one for its
+  neighbor table, mDNS, a ping to `ff02::1` and a question for each paired
+  computer by name, and asks each one for its
   name (mDNS, LLMNR, NetBIOS, the system's resolver; packets in
   `src/names.rs`). Nothing is asked on other networks.
 

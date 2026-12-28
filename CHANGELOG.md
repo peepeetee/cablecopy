@@ -7,6 +7,7 @@
 - Share page: a file whose name the sharing computer cannot store is now saved under a changed name, and the page says so. Before, the upload was refused.
 - Files unpacked from a .zip have the right time in programs that read only the zip format's own time, such as `Expand-Archive`. It was off by the time zone.
 - Share page on phones: a long upload folder no longer makes the page scroll sideways, and the header has its space above and below again in narrow windows.
+- On a Mac with a recent macOS (seen on 27.3), `interfaces`, `doctor` and the app list a paired computer on the cable again. macOS hides it from cablecopy in the system's list of computers, so cablecopy now asks for paired computers by name. An unpaired computer that answers no question may still be missing.
 
 ## v0.7.0
 

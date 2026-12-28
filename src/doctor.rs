@@ -127,10 +127,19 @@ pub fn run(to: Option<String>, port: u16) -> Result<()> {
     for (it, d) in cables.iter().zip(neighbors::describe(&cables, &names)) {
         let on = names.on(it.index);
         if on.is_empty() {
-            c.info(format!(
-                "{}: nobody seen yet (is the computer there awake, and has it an address?)",
-                d.port
-            ));
+            c.info(if cfg!(target_os = "macos") {
+                format!(
+                    "{}: no computer has answered. Recent macOS versions hide computers from \
+                     cablecopy until they answer or are paired, so this does not mean that the \
+                     cable is broken",
+                    d.port
+                )
+            } else {
+                format!(
+                    "{}: nobody seen yet (is the computer there awake, and has it an address?)",
+                    d.port
+                )
+            });
         }
         for n in on {
             let at: Vec<String> = n.ips.iter().map(|i| i.to_string()).collect();

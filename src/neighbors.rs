@@ -468,6 +468,14 @@ pub fn describe(cables: &[Iface], n: &Neighbors) -> Vec<Cable> {
         .iter()
         .map(|i| {
             let k = kind(i);
+            // One computer can be there twice, until the system's table shows
+            // that a new address of it belongs to the same hardware.
+            let mut who: Vec<String> = Vec::new();
+            for w in n.on(i.index).iter().filter_map(Neighbor::show) {
+                if !who.contains(&w) {
+                    who.push(w);
+                }
+            }
             let several = cables.iter().filter(|o| kind(o) == k).count() > 1;
             Cable {
                 ifindex: i.index,
@@ -476,7 +484,7 @@ pub fn describe(cables: &[Iface], n: &Neighbors) -> Vec<Cable> {
                 } else {
                     k.to_string()
                 },
-                who: n.on(i.index).iter().filter_map(Neighbor::show).collect(),
+                who,
             }
         })
         .collect()
@@ -535,6 +543,8 @@ mod tests {
         ];
         let l = |c: &[Iface]| -> Vec<String> { describe(c, &n).iter().map(Cable::label).collect() };
         assert_eq!(l(&c), ["Thunderbolt: MacBook-Pro", "Ethernet: 169.254.2.2"]);
+        n.learn(7, ip("10.67.67.6"), Some("MacBook-Pro"), true);
+        assert_eq!(l(&c)[0], "Thunderbolt: MacBook-Pro");
         c.push(cable("Ethernet 3", 11, Kind::Direct));
         assert_eq!(
             l(&c)[1..],

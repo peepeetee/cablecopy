@@ -179,7 +179,7 @@ fn describe(s: &Status, wish: Option<Ipv4Addr>) -> String {
             let why = if *ip == usual {
                 String::new()
             } else {
-                format!(" ({usual} is in use on this computer)")
+                format!(" (the range of {usual} is in use on this computer)")
             };
             format!(
                 "dhcp: this computer is {ip} on \"{port}\"{why}; the other one gets its address from here"

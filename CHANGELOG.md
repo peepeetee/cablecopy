@@ -1,13 +1,14 @@
 # Changes
 
-## Unreleased
+## v0.5.0
 
-- Share page: folders can be downloaded without a .zip: with a command to paste on the other computer, which keeps the subfolders (PowerShell on Windows, `curl` and `tar` elsewhere), or file by file.
+- Share page: folders can be downloaded without a .zip, right from the top of the page: with a command to paste on the other computer, which keeps the subfolders (PowerShell on Windows, `curl` and `tar` elsewhere), or file by file.
 - Share page: a shared folder is listed itself, also when it is the only one. Before, the page opened straight into its contents.
 - The app no longer copies dropped files to a staging folder. They are read from where they are while they are sent. Keep the app window open until a send of dropped files is done; files picked with the buttons do not need it.
 - The app opens on "Share via browser". It shares the files and folders you choose or drop there, not only the receive folder, and the list can be changed while sharing.
 - "Share via browser" can turn uploads off, ask for a key, choose what happens to an upload that is already there, and shows transfers with their speed.
 - Share page: opening this computer's name (`http://my-laptop.local`) over a direct cable no longer asks for a key when the browser uses IPv6. The printed `169.254` address was not affected.
+- No protocol change: v0.5.0 works with v0.4.x, v0.3.x and v0.2.x machines.
 
 ## v0.4.0
 

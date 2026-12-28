@@ -257,7 +257,9 @@ function render() {
   if (filter) s.unshift(view.length + ' shown');
   $('summary').textContent = s.join(' · ');
   var all = $('all');
-  all.hidden = !ls.items.length;
+  all.hidden = $('ways').hidden = !ls.items.length;
+  $('wayhow').textContent = RAWHOW;
+  $('waycmd').textContent = rawCmd(ls.path);
   all.href = ls.path.length ? '/z/' + enc(ls.path) : '/all.zip';
   all.title = 'Everything here as one .zip (' + (part ? '≥ ' : '') + hb(tot) + ')';
   selUpdate();
@@ -319,14 +321,17 @@ var OS = /Win/i.test(navigator.userAgent) ? 'windows' : 'unix';
 // are not in the system's code page. What is there already (same size and
 // time) is left alone, so running it again continues. tests/web.rs runs it.
 var PS = "$u='{ORIGIN}';$w=New-Object Net.WebClient;$w.Proxy=$null;$w.Encoding=[Text.Encoding]::UTF8;$e=[DateTime]'1970-01-01';foreach($f in ($w.DownloadString($u+'/api/files{PATH}{KEY}')|ConvertFrom-Json).files){$p=[IO.Path]::Combine($PWD.ProviderPath,$f.n);if($f.d){[void][IO.Directory]::CreateDirectory($p);continue};$i=[IO.FileInfo]$p;if($i.Exists -and $i.Length -eq $f.s -and [Math]::Abs(($i.LastWriteTimeUtc-$e).TotalSeconds-$f.m) -lt 3){continue};$f.n;$w.DownloadFile($u+$f.u+'{KEY}',$p);$i.LastWriteTimeUtc=$e.AddSeconds($f.m)}";
-function rawOpen(path) {
-  var name = path.length ? path[path.length - 1] : 'everything';
+function rawCmd(path) {
   // Encoded, so there is nothing in it that a shell would treat specially.
   var p = path.length ? '/' + enc(path).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }) : '';
-  $('rawt').textContent = 'Download ' + name + ' without a .zip';
-  $('rawhow').textContent = OS === 'windows' ? 'Open PowerShell in the folder to save to, and run:' : 'Open a terminal in the folder to save to, and run:';
-  $('rawcmd').textContent = OS === 'windows' ? PS.replace('{ORIGIN}', location.origin).replace('{PATH}', p).split('{KEY}').join(KEYQ)
+  return OS === 'windows' ? PS.replace('{ORIGIN}', location.origin).replace('{PATH}', p).split('{KEY}').join(KEYQ)
     : "curl -f '" + location.origin + (p ? '/t' + p : '/all.tar') + KEYQ + "' | tar -xf -";
+}
+var RAWHOW = 'Open ' + (OS === 'windows' ? 'PowerShell' : 'a terminal') + ' in the folder to save to, and run it.';
+function rawOpen(path) {
+  $('rawt').textContent = 'Download ' + path[path.length - 1] + ' without a .zip';
+  $('rawhow').textContent = RAWHOW;
+  $('rawcmd').textContent = rawCmd(path);
   $('rawagain').textContent = OS === 'windows' ? 'If it is interrupted, run it again: it skips the files it has finished.' : 'If it is interrupted, run it again: it starts from the beginning.';
   $('rawkey').hidden = !B.key;
   var go = $('rawgo'), my = ++rawRun;
@@ -357,7 +362,10 @@ function oneByOne(list) {
     if (i < list.length) setTimeout(next, 400);
   })();
 }
-$('rawall').addEventListener('click', function () { rawOpen(ls.path); });
+$('waycopy').addEventListener('click', function () { copy($('waycmd').textContent, 'Command copied' + KEYNOTE); });
+$('wayfiles').addEventListener('click', function () {
+  rawFiles(ls.path).then(oneByOne).catch(function (e) { toast(e.message, true); });
+});
 $('rawx').addEventListener('click', function () { raw.close(); });
 $('rawcopy').addEventListener('click', function () { copy($('rawcmd').textContent, 'Command copied'); });
 $('rawgo').addEventListener('click', function () { raw.close(); oneByOne(rawList); });

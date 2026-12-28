@@ -46,7 +46,8 @@ width:
   /zip`, sent through a hidden frame, so the page stays and an error shows as
   a message); a folder or "Download all" is also one .zip. Zips have an exact
   `Content-Length`, so the browser shows their progress.
-- **Without a .zip**: a folder's "Without .zip" dialog gives a command such as
+- **Without a .zip**: above the file list (and behind the folder button of
+  each folder) is a command such as
   `curl -f 'http://169.254.10.1/t/Photos' | tar -xf -` to run on the other
   computer. It keeps the subfolders and needs no space for an archive, but
   starts over if it is interrupted. On Windows it is a PowerShell command that

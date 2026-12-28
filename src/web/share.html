@@ -41,11 +41,16 @@
             <option value="size-d">Largest first</option><option value="size">Smallest first</option>
           </select>
         </label>
-        <button id="rawall" class="btn" type="button" aria-haspopup="dialog">Without .zip…</button>
         <a id="all" class="btn primary" href="/all.zip">
           <svg aria-hidden="true"><use href="#i-download"/></svg><span>Download all (.zip)</span>
         </a>
       </div>
+    </div>
+    <div id="ways" class="ways" hidden>
+      <p><b>Copy-paste command</b> <span class="small muted">Everything here, with its subfolders, no .zip. <span id="wayhow"></span></span></p>
+      <div class="cmd"><code id="waycmd" class="one" tabindex="0"></code><button id="waycopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
+      <p class="way2"><button id="wayfiles" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Files one by one</span></button>
+        <span class="small muted">All files go to your downloads folder, without the subfolders.</span></p>
     </div>
     <div class="tablewrap">
       <table class="files" aria-describedby="summary">

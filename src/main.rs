@@ -135,8 +135,12 @@ enum Cmd {
         /// files) or overwrite
         #[arg(long, value_enum, default_value_t = OnExist::Rename)]
         on_exist: OnExist,
-        /// Use this access key (6-20 letters or digits) instead of a new
-        /// random one, so it stays the same across restarts
+        /// Ask for a 4-digit key on a direct cable too (other networks
+        /// always ask)
+        #[arg(long)]
+        with_key: bool,
+        /// Ask for this key (4-20 letters or digits) everywhere, instead of
+        /// a new random one
         #[arg(long)]
         key: Option<String>,
         /// Listen on all interfaces (not just Thunderbolt)
@@ -298,6 +302,7 @@ fn main() {
             upload_dir,
             no_upload,
             on_exist,
+            with_key,
             key,
             any,
             bind,
@@ -307,6 +312,7 @@ fn main() {
             upload_dir,
             no_upload,
             on_exist,
+            with_key,
             key,
             any,
             bind,
@@ -733,7 +739,8 @@ where
                 .filter(|a| listen(*a).is_ok())
                 .count()
         };
-        if scan() == 0 {
+        // The share page's extra port 80 is often not available.
+        if scan() == 0 && port != cablecopy::web::SHORT_PORT {
             logln("no cable link (Thunderbolt/USB4 or direct Ethernet) with an address yet; waiting (use --any to listen everywhere)".into());
         }
         std::thread::spawn(move || loop {

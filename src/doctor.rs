@@ -856,6 +856,7 @@ fn firewall(c: &mut Checker, port: u16) {
             ("TCP", port),
             ("UDP", discovery::PORT),
             ("TCP", cablecopy::web::WEB_PORT),
+            ("TCP", cablecopy::web::SHORT_PORT),
         ] {
             let pick = |allow: bool| -> Vec<String> {
                 rules
@@ -878,6 +879,11 @@ fn firewall(c: &mut Checker, port: u16) {
                 c.ok(format!(
                     "inbound {proto_name} {p} allowed by {}",
                     allow.join(", ")
+                ));
+            } else if on > 0 && p == cablecopy::web::SHORT_PORT {
+                c.info(format!(
+                    "TCP {p} is not allowed for cablecopy, so share page addresses end in :{}; run `cablecopy setup` once for shorter ones",
+                    cablecopy::web::WEB_PORT
                 ));
             } else if on > 0 {
                 c.hmm(format!(

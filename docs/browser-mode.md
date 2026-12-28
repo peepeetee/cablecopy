@@ -10,14 +10,17 @@ cablecopy web                                # offer the upload folder itself
 cablecopy web big.iso --no-upload            # download only
 ```
 
-It prints what to type on the other computer, one line per link address:
+It prints what to type on the other computer:
 
 ```
   On the other computer, open this in a browser:
 
-      http://169.254.10.1:46704/?k=k7m2qp
+      http://169.254.10.1
+      http://my-laptop.local   (the same by name)
 
-  Access key: k7m2qp   (asked for if the address is typed without ?k=)
+  If it does not load, add :46704 to the end of the address.
+
+  No key is needed on a direct cable (--with-key asks for one).
 ```
 
 | Light | Dark |
@@ -46,7 +49,7 @@ width:
 - **Preview** images (small ones as thumbnails), video, audio and text in the
   page, PDFs in a new tab (`/v/`, with `Content-Security-Policy: sandbox`;
   HTML and SVG are shown as plain text, never run). "Copy link" copies a
-  download link that includes the key, for curl or another browser.
+  download link (it includes the key, if there is one), for curl or another browser.
 - **Upload** with a drop zone (or drop anywhere on the page), file and folder
   pickers, three files at a time, a progress bar with speed and time left for
   each, cancel and retry. Files over 64 MiB go in 64 MiB chunks
@@ -59,17 +62,29 @@ width:
 - **Header**: the machine name and whether this browser reached it over the
   USB4 cable (the interface name is in the tooltip; or, in amber, over Wi-Fi
   or another network), with the speed of the last large transfer. "Open elsewhere" shows the
-  address with the key as text and as a QR code.
+  address (with the key, if there is one) as text and as a QR code.
 - **Get cablecopy** highlights the build for the visitor's system and gives the
   one command that starts it.
 - **Keyboard and screen readers**: real buttons and links, visible focus,
   labelled controls, `aria-sort` on the columns, live regions for upload
   status.
 
-- **Key.** Every request needs the six-character key, once as `?k=` (or typed
-  into the page), then an HttpOnly cookie. A wrong key costs a one-second
-  delay. The key is new on every start. `curl "http://.../f/NAME?k=KEY"` also
-  works.
+- **Address.** The page is served on port 80 as well as 46704, so there is no
+  port to type. Port 80 is not always available: Windows needs `cablecopy
+  setup` run once (it adds a firewall rule for this program), macOS and Linux
+  keep it for root, and another web server may have it. The printed address
+  then ends in `:46704`.
+- **Key.** None on a direct cable: the page opens for whoever is at the other
+  end. That holds only while every address on the port is link-local and the
+  browser's is too; a Thunderbolt or Ethernet port on a home or office
+  network asks for a key, and so do `--any` and `--bind`. A small switch with
+  no router looks like a direct cable, and everyone on it can then open the
+  page; use `--with-key` there.
+- **When there is a key** it is four digits, new on every start, and typed on
+  the page (or given once as `?k=`, also for `curl "http://.../f/NAME?k=KEY"`);
+  an HttpOnly cookie remembers it. After ten different wrong keys no key works
+  until sharing is started again. `--key KEY` sets your own, 4 to 20 letters or
+  digits; one of 6 or more has no limit on tries.
 - **Download.** The page lists the shared files and folders with sizes. Files
   are sent with `Content-Length` and byte ranges, so the browser shows
   progress and can resume an interrupted download. Folders (and "Download
@@ -99,7 +114,7 @@ width:
 - It binds only to Thunderbolt/USB4 addresses like `serve` (`--any` to widen).
   Browsers cannot use IPv6 zone ids (`fe80::1%en5`), so the printed URLs are
   IPv4. If the machine's mDNS name resolves to a link address it is printed
-  too (`http://My-Mac.local:46704/`).
+  too (`http://my-mac.local:46704`).
 - **Tailscale / VPN on the PC.** cablecopy pins its own sockets to the USB4
   interface, but a browser cannot. If a VPN holds a 169.254.0.0/16 route with
   a better metric (Tailscale does), the browser's traffic to the Mac goes into
@@ -112,5 +127,5 @@ width:
 
   When `cablecopy web` runs on Windows it runs the same check and prints the fix
   for that machine.
-- Windows serving: `cablecopy setup` adds the inbound rule for TCP 46704
-  (link-local peers only); `doctor` checks it.
+- Windows serving: `cablecopy setup` adds the inbound rules for TCP 46704
+  and 80 (link-local peers only; 80 only for the cablecopy.exe that ran setup); `doctor` checks it.

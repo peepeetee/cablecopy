@@ -2,8 +2,10 @@
 //! `cablecopy web`: a small HTTP server so a computer without cablecopy can
 //! download and upload files with a browser over the Thunderbolt link.
 //!
-//! HTTP/1.1 with keep-alive, one thread per connection, std only. Every
-//! request needs the access key (as `?k=` once, then an HttpOnly cookie).
+//! HTTP/1.1 with keep-alive, one thread per connection, std only. A browser
+//! at the other end of a direct cable needs no key (see
+//! [`WebConfig::open_on_cable`]); every other request needs the access key
+//! (as `?k=` once, then an HttpOnly cookie).
 //! Downloads stream from disk with Content-Length and single byte ranges
 //! (so browsers can resume); folders stream as stored ZIP files; uploads
 //! stream to a temp file and are moved into place (see [`OnExist`]).
@@ -17,16 +19,22 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Default TCP port for `cablecopy web`.
 pub const WEB_PORT: u16 = 46704;
-/// Letters and digits that cannot be confused when read aloud or typed
-/// (no 0/o, 1/l/i).
-const KEY_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
-pub const KEY_LEN: usize = 6;
+/// Also tried by `cablecopy web`, so the address needs no port.
+pub const SHORT_PORT: u16 = 80;
+/// Digits in a generated access key: short enough to type from another
+/// screen, because wrong tries are limited (see [`KEY_TRIES`]).
+pub const KEY_LEN: usize = 4;
+/// Different wrong keys accepted before a short key stops working.
+const KEY_TRIES: usize = 10;
+/// Keys at least this long are not worth guessing and have no limit, so
+/// nobody on the network can lock the page by typing wrong ones.
+const LONG_KEY: usize = 6;
 /// Entries examined when sizing the folders on one page.
 const SIZE_BUDGET: usize = 50_000;
 const IO_BUF: usize = 1 << 20;
@@ -39,6 +47,9 @@ pub struct WebConfig {
     /// Where uploads go; `None` turns uploads off.
     pub upload_dir: Option<PathBuf>,
     pub key: String,
+    /// Ask for no key when the browser is at the other end of a direct
+    /// cable. Connections over anything else still need it.
+    pub open_on_cable: bool,
     /// cablecopy binaries offered under "Get cablecopy", as (name, file).
     pub apps: Vec<(String, PathBuf)>,
     /// Started by `cablecopy app` (where the access key is shown).
@@ -67,6 +78,7 @@ pub struct WebServer {
     roots: Vec<Root>,
     upload_dir: Option<PathBuf>,
     key: String,
+    open_on_cable: bool,
     token: String,
     cookie: String,
     apps: Vec<(String, PathBuf)>,
@@ -75,7 +87,9 @@ pub struct WebServer {
     host: String,
     xfers: Mutex<Vec<Arc<Xfer>>>,
     rename_lock: Mutex<()>,
-    bad_keys: AtomicU32,
+    /// Different wrong keys tried so far. One lock covers the check and the
+    /// count, so parallel connections get no extra tries.
+    bad_keys: Mutex<HashSet<String>>,
     on_exist: OnExist,
     /// (upload batch, top-level folder) -> folder name used, for
     /// `--on-exist rename`: one dropped folder lands in one new folder.
@@ -89,46 +103,50 @@ pub struct WebServer {
     speeds: Mutex<HashMap<String, f64>>,
 }
 
-/// A fresh access key, e.g. "k7m2qp".
+/// What the key page says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyTry {
+    Ask,
+    Wrong,
+    /// Too many wrong keys: the right one no longer works either.
+    Locked,
+}
+
+/// A fresh access key, e.g. "4071".
 pub fn new_key() -> String {
     let mut out = String::new();
     while out.len() < KEY_LEN {
         for b in random_bytes::<16>() {
-            // Rejection sampling keeps every character equally likely.
-            let lim = 256 - 256 % KEY_ALPHABET.len();
-            if (b as usize) < lim && out.len() < KEY_LEN {
-                out.push(KEY_ALPHABET[b as usize % KEY_ALPHABET.len()] as char);
+            // Rejection sampling keeps every digit equally likely.
+            if b < 250 && out.len() < KEY_LEN {
+                out.push((b'0' + b % 10) as char);
             }
         }
     }
     out
 }
 
-/// Check a key chosen with `cablecopy web --key`: 6 to 20 letters or digits
+/// Check a key chosen with `cablecopy web --key`: 4 to 20 letters or digits
 /// (case, spaces and dashes ignored). Returns it normalised.
 pub fn parse_key(k: &str) -> Result<String, String> {
-    let n: String = k
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .flat_map(|c| c.to_lowercase())
-        .collect();
-    if !(6..=20).contains(&n.len()) || !n.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("the key must be 6 to 20 letters or digits".into());
+    let n = norm_key(k);
+    if !(4..=20).contains(&n.len()) || !n.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("the key must be 4 to 20 letters or digits".into());
     }
     Ok(n)
+}
+
+fn norm_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
 }
 
 /// Whether `given` is the key: case, spaces and dashes are ignored, and the
 /// comparison takes the same time wherever the first difference is.
 pub fn key_matches(given: &str, key: &str) -> bool {
-    let norm = |s: &str| -> Vec<u8> {
-        s.chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .flat_map(|c| c.to_lowercase())
-            .collect::<String>()
-            .into_bytes()
-    };
-    let (g, k) = (norm(given), norm(key));
+    let (g, k) = (norm_key(given).into_bytes(), norm_key(key).into_bytes());
     if k.is_empty() || g.len() != k.len() {
         return false;
     }
@@ -527,6 +545,8 @@ struct Ctx<'a> {
     keep: bool,
     /// Our address on this connection (which interface the browser used).
     local: Option<IpAddr>,
+    /// Over a direct cable that asks for no key.
+    open: bool,
 }
 
 /// One entry of a folder listing.
@@ -714,6 +734,7 @@ impl WebServer {
             roots,
             upload_dir,
             key: cfg.key,
+            open_on_cable: cfg.open_on_cable,
             token,
             cookie: "cablecopy_session".into(),
             apps: cfg.apps.clone(),
@@ -722,7 +743,7 @@ impl WebServer {
             host: hostname(),
             xfers: Mutex::default(),
             rename_lock: Mutex::default(),
-            bad_keys: AtomicU32::new(0),
+            bad_keys: Mutex::default(),
             on_exist: cfg.on_exist,
             batches: Mutex::default(),
             chunked: Mutex::default(),
@@ -733,6 +754,63 @@ impl WebServer {
 
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    pub fn open_on_cable(&self) -> bool {
+        self.open_on_cable
+    }
+
+    /// Whether a browser that opens our address `ip` is asked for the key.
+    pub fn asks_key_at(&self, ip: &IpAddr) -> bool {
+        !(self.open_on_cable && self.with_ifaces(3, |v| crate::netif::is_cable_ip(v, ip)))
+    }
+
+    /// The interfaces, listed again if the last list is older than `secs`.
+    fn with_ifaces<T>(&self, secs: u64, f: impl FnOnce(&[crate::netif::Iface]) -> T) -> T {
+        let mut g = self.ifaces.lock().unwrap();
+        if g.as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(secs))
+        {
+            *g = None;
+        }
+        let (_, v) =
+            g.get_or_insert_with(|| (Instant::now(), crate::netif::list().unwrap_or_default()));
+        f(v)
+    }
+
+    /// No key needed: both ends are on a direct cable, and the page was
+    /// asked for by address or local name. The last part stops a web site
+    /// that points its own name at this machine (DNS rebinding) from
+    /// reading the files through the browser on the other computer.
+    fn open_to(&self, req: &Req, peer: &str, local: Option<IpAddr>) -> bool {
+        self.open_on_cable
+            && peer
+                .parse::<IpAddr>()
+                .is_ok_and(|p| crate::netif::is_link_local4(&p))
+            && local_host(req.header("host").unwrap_or(""))
+            && local.is_some_and(|l| !self.asks_key_at(&l))
+    }
+
+    /// Check a typed key, counting different wrong ones.
+    fn try_key(&self, given: &str) -> Result<(), KeyTry> {
+        let short = norm_key(&self.key).len() < LONG_KEY;
+        let mut bad = self.bad_keys.lock().unwrap();
+        if short && bad.len() >= KEY_TRIES {
+            return Err(KeyTry::Locked);
+        }
+        if key_matches(given, &self.key) {
+            return Ok(());
+        }
+        // Trying the same wrong key again (a reload), or one of another
+        // length (an old link), tells a guesser nothing: not counted.
+        let g = norm_key(given);
+        if short && g.len() == norm_key(&self.key).len() {
+            bad.insert(g);
+            if bad.len() >= KEY_TRIES {
+                return Err(KeyTry::Locked);
+            }
+        }
+        Err(KeyTry::Wrong)
     }
 
     pub fn upload_dir(&self) -> Option<&Path> {
@@ -815,6 +893,7 @@ impl WebServer {
             head_only: req.method == "HEAD",
             keep: true,
             local,
+            open: self.open_to(req, peer, local),
         };
         // Any request body we do not read would be taken as the next
         // request, so close instead.
@@ -829,9 +908,9 @@ impl WebServer {
             return self.respond(w, &ctx, 204, "text/plain", b"", &[]);
         }
         let page = matches!(first, "" | "b");
-        if !self.authed(req) {
-            match req.q("k") {
-                Some(k) if key_matches(k, &self.key) => {
+        if !self.authed(req) && !ctx.open {
+            match req.q("k").map(|k| self.try_key(k)) {
+                Some(Ok(())) => {
                     self.log(format!("browser at {peer} entered the key"));
                     ctx.set_cookie = Some(format!(
                         "{}={}; Path=/; HttpOnly; SameSite=Strict",
@@ -850,15 +929,18 @@ impl WebServer {
                         );
                     }
                 }
-                Some(_) => {
-                    let n = self.bad_keys.fetch_add(1, Ordering::Relaxed) + 1;
-                    self.log(format!("wrong key from {peer} ({n} so far)"));
-                    // Slow down guessing; with 31^6 keys this is plenty.
+                Some(Err(why)) => {
+                    self.log(match why {
+                        KeyTry::Locked => format!(
+                            "key from {peer} refused: too many wrong keys, start sharing again for a new one"
+                        ),
+                        _ => format!("wrong key from {peer}"),
+                    });
                     std::thread::sleep(Duration::from_secs(1));
                     ctx.keep = false;
-                    return self.key_page(w, &ctx, true);
+                    return self.key_page(w, &ctx, why);
                 }
-                None => return self.key_page(w, &ctx, false),
+                None => return self.key_page(w, &ctx, KeyTry::Ask),
             }
         }
         // State-changing requests must come from this page: a browser
@@ -1592,18 +1674,29 @@ impl WebServer {
         }
     }
 
-    fn key_page(&self, w: &mut TcpStream, ctx: &Ctx, wrong: bool) -> io::Result<bool> {
+    fn key_page(&self, w: &mut TcpStream, ctx: &Ctx, state: KeyTry) -> io::Result<bool> {
         // Always "/": the request path may be a file (or /upload), where a
         // key in the query would start a download instead of logging in.
-        let msg = if wrong {
-            "<p class=err role=alert id=kerr>That key is not right. Check it on the other computer.</p>"
-        } else {
-            ""
+        let msg = match state {
+            KeyTry::Ask => "",
+            KeyTry::Wrong => "<p class=err role=alert id=kerr>That key is not right. Check it on the other computer.</p>",
+            KeyTry::Locked => "<p class=err role=alert id=kerr>Too many wrong keys. Stop sharing on the other computer and start it again.</p>",
         };
-        let invalid = if wrong {
-            " aria-invalid=true aria-describedby=kerr"
-        } else {
+        let invalid = if state == KeyTry::Ask {
             ""
+        } else {
+            " aria-invalid=true aria-describedby=kerr"
+        };
+        // Digits only: a phone shows its number pad.
+        let digits = self.key.len() == KEY_LEN && self.key.bytes().all(|b| b.is_ascii_digit());
+        let (mode, sample, hint) = if digits {
+            ("numeric", "0000", "Four digits.")
+        } else {
+            (
+                "text",
+                "",
+                "Letters and digits; case and dashes do not matter.",
+            )
         };
         let body = fill(
             KEY_HTML,
@@ -1614,6 +1707,9 @@ impl WebServer {
                 ("PLACE", self.key_place()),
                 ("MSG", msg),
                 ("INVALID", invalid),
+                ("MODE", mode),
+                ("SAMPLE", sample),
+                ("HINT", hint),
             ],
         );
         self.respond(
@@ -1711,14 +1807,11 @@ impl WebServer {
         if ip.is_loopback() {
             return serde_json::json!({ "kind": "loopback", "ip": ip.to_string(), "gbps": gbps });
         }
-        let mut g = self.ifaces.lock().unwrap();
-        if g.as_ref()
-            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(30))
-        {
-            *g = Some((Instant::now(), crate::netif::list().unwrap_or_default()));
-        }
-        let ifs = &g.as_ref().map(|x| &x.1);
-        let found = ifs.and_then(|v| v.iter().find(|i| i.addrs.iter().any(|a| a.ip == ip)));
+        let found = self.with_ifaces(30, |v| {
+            v.iter()
+                .find(|i| i.addrs.iter().any(|a| a.ip == ip))
+                .cloned()
+        });
         match found {
             Some(i) => {
                 use crate::netif::Kind;
@@ -1737,6 +1830,12 @@ impl WebServer {
         }
     }
 
+    /// The key to put in links made on the page. `None` when the page is
+    /// open over a cable: the same address needs no key there.
+    fn key_for_page(&self, ctx: &Ctx) -> Option<&str> {
+        (!ctx.open).then_some(self.key.as_str())
+    }
+
     /// `GET /qr.svg`: a QR code of this page's address with the key, for
     /// another device on the same link.
     fn qr(&self, req: &Req, w: &mut TcpStream, ctx: &Ctx) -> io::Result<bool> {
@@ -1749,7 +1848,10 @@ impl WebServer {
         {
             return self.text(w, ctx, 400, "bad Host");
         }
-        let svg = qr_svg(&format!("http://{host}/?k={}", self.key));
+        let svg = qr_svg(&match self.key_for_page(ctx) {
+            Some(k) => format!("http://{host}/?k={k}"),
+            None => format!("http://{host}/"),
+        });
         self.respond(
             w,
             ctx,
@@ -1816,7 +1918,7 @@ impl WebServer {
         });
         let boot = serde_json::json!({
             "host": self.host,
-            "key": self.key,
+            "key": self.key_for_page(ctx),
             "ls": self.ls_json(ctx, &path, &items),
             "upload": upload,
             "apps": apps,
@@ -1959,6 +2061,19 @@ fn preview_type(name: &str) -> Option<Preview> {
         ctype,
         sandbox: true,
     })
+}
+
+/// Whether a `Host` header is an IP address or a name that only resolves on
+/// the local link: no public web site can have it.
+fn local_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.parse::<IpAddr>().is_ok() || h.parse::<std::net::SocketAddr>().is_ok() {
+        return true;
+    }
+    let name = h.split(':').next().unwrap_or("");
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name.strip_suffix(".local")
+        .is_some_and(|n| !n.is_empty() && !n.contains('.'))
 }
 
 /// A PUT or POST from this page, not from another site: no cross-site
@@ -2135,9 +2250,32 @@ mod tests {
     #[test]
     fn chosen_keys() {
         assert_eq!(parse_key("Night-Owl 42").as_deref(), Ok("nightowl42"));
-        assert!(parse_key("short").is_err());
+        assert_eq!(parse_key("2468").as_deref(), Ok("2468"));
+        assert!(parse_key("abc").is_err());
         assert!(parse_key("no/slashes").is_err());
         assert!(parse_key("x".repeat(21).as_str()).is_err());
+    }
+
+    #[test]
+    fn hosts_that_need_no_key() {
+        for h in [
+            "169.254.1.2",
+            "169.254.1.2:46704",
+            "Laptop.local",
+            "laptop.local.:46704",
+        ] {
+            assert!(local_host(h), "{h}");
+        }
+        for h in [
+            "",
+            "evil.com",
+            "evil.com:80",
+            "a.b.local",
+            ".local",
+            "1.2.3.4.evil.com",
+        ] {
+            assert!(!local_host(h), "{h}");
+        }
     }
 
     #[test]
@@ -2145,10 +2283,10 @@ mod tests {
         for _ in 0..200 {
             let k = new_key();
             assert_eq!(k.len(), KEY_LEN);
-            assert!(k.bytes().all(|c| KEY_ALPHABET.contains(&c)), "{k}");
+            assert!(k.bytes().all(|c| c.is_ascii_digit()), "{k}");
             assert!(key_matches(&k, &k));
             assert!(key_matches(&k.to_uppercase(), &k));
-            assert!(key_matches(&format!(" {}-{} ", &k[..3], &k[3..]), &k));
+            assert!(key_matches(&format!(" {}-{} ", &k[..2], &k[2..]), &k));
         }
         assert!(!key_matches("k7m2qq", "k7m2qp"));
         assert!(!key_matches("k7m2q", "k7m2qp"));

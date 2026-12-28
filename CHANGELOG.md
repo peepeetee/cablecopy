@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- Share page: an address that is easy to type, such as `http://169.254.10.1`. No `?k=` part, and no port where port 80 can be used. On Windows, run `cablecopy setup` once for that.
+- Share page: no key on a direct cable. `cablecopy web --with-key` asks for one. Other networks (`--any`, `--bind`, a port with a routable address) always ask. The app's "Share via browser" does the same.
+- The key is now 4 digits (was 6 letters and digits) and stops working after 10 different wrong tries.
+
 ## v0.3.1
 
 - Security: the limit of 3 wrong pairing codes now also holds for connections opened at the same time. Before, a machine on the cable could open many connections while `cablecopy pair` was waiting and get one guess at the 6-digit code on each.

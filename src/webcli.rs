@@ -14,8 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-fn url(ip: &IpAddr, port: u16, key: &str) -> String {
-    format!("http://{ip}:{port}/?k={key}")
+/// The address to type; port 80 is left out.
+pub fn url(host: impl std::fmt::Display, port: u16) -> String {
+    if port == web::SHORT_PORT {
+        format!("http://{host}")
+    } else {
+        format!("http://{host}:{port}")
+    }
 }
 
 /// The name other machines can use for this one over mDNS/Bonjour.
@@ -29,7 +34,33 @@ pub fn mdns_name() -> Option<String> {
     } else {
         hostname().split('.').next().unwrap_or("").to_string()
     };
-    (!base.is_empty()).then(|| format!("{base}.local"))
+    // Names are the same in any case; lower case is easier to type.
+    (!base.is_empty()).then(|| format!("{}.local", base.to_lowercase()))
+}
+
+/// This machine's name, if it resolves to one of the addresses we show.
+/// Waits a moment at most: a resolver may take long to give up.
+fn mdns_here(ours: &[IpAddr]) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ours = ours.to_vec();
+    std::thread::spawn(move || {
+        let name = mdns_name().filter(|n| {
+            (n.as_str(), 0)
+                .to_socket_addrs()
+                .is_ok_and(|mut it| it.any(|a| ours.contains(&a.ip())))
+        });
+        let _ = tx.send(name);
+    });
+    rx.recv_timeout(Duration::from_secs(3)).ok().flatten()
+}
+
+/// Whether any of these addresses asks for the key. With none yet, only the
+/// settings count.
+fn with_key_shown(srv: &WebServer, addrs: &[IpAddr]) -> bool {
+    if addrs.is_empty() {
+        return !srv.open_on_cable();
+    }
+    addrs.iter().any(|a| srv.asks_key_at(a))
 }
 
 pub struct WebArgs {
@@ -38,6 +69,7 @@ pub struct WebArgs {
     pub upload_dir: Option<PathBuf>,
     pub no_upload: bool,
     pub on_exist: cablecopy::server::OnExist,
+    pub with_key: bool,
     pub key: Option<String>,
     pub any: bool,
     pub bind: Option<String>,
@@ -50,6 +82,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         upload_dir,
         no_upload,
         on_exist,
+        with_key,
         key,
         any,
         bind,
@@ -70,6 +103,8 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     let srv = WebServer::new(WebConfig {
         roots: roots.clone(),
         upload_dir: up,
+        // Only on the cable links cablecopy picks itself.
+        open_on_cable: !with_key && key.is_none() && !any && bind.is_none(),
         key: match key {
             Some(k) => web::parse_key(&k).map_err(anyhow::Error::msg)?,
             None => web::new_key(),
@@ -88,25 +123,38 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
 
     // Remember the IPv4 addresses we listen on; once the instructions are
     // printed, announce links that come up later.
-    let v4: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
+    let v4: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
     let shown = Arc::new(AtomicBool::new(false));
-    let (v4c, shownc, keyc) = (v4.clone(), shown.clone(), key.clone());
-    let s2 = srv.clone();
-    start_listeners(
-        port,
-        any,
-        bind.as_deref(),
-        move |ln| s2.serve(ln),
-        Arc::new(move |a: &SocketAddr| {
-            logln(format!("listening on {}", cablecopy::netif::dial_string(a)));
-            if a.is_ipv4() {
-                v4c.lock().unwrap().push(a.ip());
-                if shownc.load(Ordering::Relaxed) {
-                    logln(format!("now also at {}", url(&a.ip(), port, &keyc)));
+    let listen = |port: u16| {
+        let (v4, shown) = (v4.clone(), shown.clone());
+        let (s2, s3) = (srv.clone(), srv.clone());
+        start_listeners(
+            port,
+            any,
+            bind.as_deref(),
+            move |ln| s2.serve(ln),
+            Arc::new(move |a: &SocketAddr| {
+                logln(format!("listening on {}", cablecopy::netif::dial_string(a)));
+                if a.is_ipv4() {
+                    v4.lock().unwrap().push(*a);
+                    if shown.load(Ordering::Relaxed) {
+                        let key = if s3.asks_key_at(&a.ip()) {
+                            format!("   key: {}", s3.key())
+                        } else {
+                            String::new()
+                        };
+                        logln(format!("now also at {}{key}", url(a.ip(), port)));
+                    }
                 }
-            }
-        }),
-    )?;
+            }),
+        )
+    };
+    listen(port)?;
+    // Port 80 as well, so there is no port to type. It may be taken or need
+    // root; the addresses then keep their port.
+    if port == web::WEB_PORT && !any && bind.is_none() && crate::setup::short_port_allowed() {
+        let _ = listen(web::SHORT_PORT);
+    }
 
     println!();
     for r in &roots {
@@ -116,7 +164,16 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         Some(d) => println!("uploads   {}", cablecopy::util::show_path(d)),
         None => println!("uploads   off"),
     }
-    let addrs: Vec<IpAddr> = v4.lock().unwrap().clone();
+    let (short, addrs): (Vec<SocketAddr>, Vec<SocketAddr>) = v4
+        .lock()
+        .unwrap()
+        .iter()
+        .partition(|a| a.port() == web::SHORT_PORT && port != web::SHORT_PORT);
+    let addrs: Vec<IpAddr> = addrs.iter().map(|a| a.ip()).collect();
+    let port_at = |ip: &IpAddr| match short.iter().any(|s| s.ip() == *ip) {
+        true => web::SHORT_PORT,
+        false => port,
+    };
     // With --any we listen on 0.0.0.0: list the link addresses instead.
     let shown_addrs: Vec<IpAddr> = if addrs.iter().any(|a| a.is_unspecified()) {
         let c = cablecopy::netif::candidates().unwrap_or_default();
@@ -137,11 +194,26 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         println!("  On the other computer, open this in a browser:");
         println!();
         for a in &shown_addrs {
-            println!("      {}", url(a, port, &key));
+            println!("      {}", url(a, port_at(a)));
+        }
+        if let Some(n) = mdns_here(&shown_addrs) {
+            println!(
+                "      {}   (the same by name)",
+                url(n, port_at(&shown_addrs[0]))
+            );
+        }
+        if !short.is_empty() {
+            println!();
+            println!("  If it does not load, add :{port} to the end of the address.");
         }
     }
     println!();
-    println!("  Access key: {key}   (asked for if the address is typed without ?k=)");
+    if with_key_shown(&srv, &shown_addrs) {
+        println!("  Key to type on the page: {key}");
+    } else {
+        println!("  No key is needed on a direct cable (--with-key asks for one).");
+    }
+    println!();
     println!("  If the page does not load from a Windows PC running Tailscale (or another VPN),");
     println!(
         "  the VPN is taking 169.254.x.x traffic. Fix: `cablecopy setup` on that PC, or in an"
@@ -152,22 +224,6 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     println!();
     crate::doctor::web_route_hint();
     shown.store(true, Ordering::Relaxed);
-
-    // A friendlier name, if it resolves to one of the link addresses here.
-    if let Some(name) = mdns_name() {
-        let (key, ours) = (key.clone(), shown_addrs.clone());
-        std::thread::spawn(move || {
-            let hit = (name.as_str(), port)
-                .to_socket_addrs()
-                .map(|it| it.map(|a| a.ip()).any(|ip| ours.contains(&ip)))
-                .unwrap_or(false);
-            if hit {
-                logln(format!(
-                    "also by name (if the other computer resolves it to the cable link): http://{name}:{port}/?k={key}"
-                ));
-            }
-        });
-    }
 
     progress_loop(&srv, tty)
 }

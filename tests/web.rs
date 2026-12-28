@@ -94,10 +94,10 @@ struct Fixture {
 }
 
 fn start() -> Fixture {
-    start_with(OnExist::Rename)
+    start_with(OnExist::Rename, "k7m2qp")
 }
 
-fn start_with(on_exist: OnExist) -> Fixture {
+fn start_with(on_exist: OnExist, key: &str) -> Fixture {
     let dir = TempDir::new().unwrap();
     let share = dir.path().join("share");
     fs::create_dir_all(share.join("sub/deeper")).unwrap();
@@ -112,7 +112,8 @@ fn start_with(on_exist: OnExist) -> Fixture {
     let srv = WebServer::new(WebConfig {
         roots: vec![share],
         upload_dir: Some(dir.path().join("up")),
-        key: "k7m2qp".into(),
+        key: key.into(),
+        open_on_cable: true,
         apps: vec![],
         from_app: false,
         on_exist,
@@ -124,7 +125,7 @@ fn start_with(on_exist: OnExist) -> Fixture {
     std::thread::spawn(move || srv.serve(ln));
     Fixture {
         addr,
-        key: "k7m2qp".into(),
+        key: key.into(),
         dir,
     }
 }
@@ -170,6 +171,38 @@ fn key_is_required() {
     assert_eq!(r.code, 200);
     // ?k= works directly on a download (curl, wget).
     let r = c.req("GET", &format!("/f/share/sub/zero?k={}", f.key), &[], b"");
+    assert_eq!(r.code, 200);
+}
+
+/// A 4-digit key has 10 tries in all, however many connections make them,
+/// and then even the right key is refused. Browsers already in stay in.
+#[test]
+fn short_key_has_ten_tries() {
+    let f = start_with(OnExist::Rename, "4071");
+    let mut c = Conn::new(&f.addr);
+    let cookie = login(&mut c, "40-71");
+    // The same wrong key again, or one of another length, does not count.
+    for k in ["0000", "0000", "0000", "123", "k7m2qp"] {
+        let r = Conn::new(&f.addr).req("GET", &format!("/?k={k}"), &[], b"");
+        assert_eq!(r.code, 401);
+        assert!(String::from_utf8_lossy(&r.body).contains("not right"));
+    }
+    let hs: Vec<_> = (1..=40)
+        .map(|i| {
+            let addr = f.addr.clone();
+            std::thread::spawn(move || {
+                let r = Conn::new(&addr).req("GET", &format!("/?k={i:04}"), &[], b"");
+                String::from_utf8_lossy(&r.body).contains("not right")
+            })
+        })
+        .collect();
+    let judged = hs.into_iter().map(|h| h.join().unwrap());
+    // 0000 was the first; the tenth answers "too many".
+    assert_eq!(judged.filter(|x| *x).count(), 8);
+    let r = Conn::new(&f.addr).req("GET", "/?k=4071", &[], b"");
+    assert_eq!(r.code, 401);
+    assert!(String::from_utf8_lossy(&r.body).contains("Too many"));
+    let r = c.req("GET", "/", &[("Cookie", &cookie)], b"");
     assert_eq!(r.code, 200);
 }
 
@@ -477,7 +510,7 @@ fn folder_upload_renames_top_level() {
 
 #[test]
 fn upload_skip_and_overwrite() {
-    let f = start_with(OnExist::Skip);
+    let f = start_with(OnExist::Skip, "k7m2qp");
     let up = f.dir.path().join("up");
     let mut c = Conn::new(&f.addr);
     let cookie = login(&mut c, &f.key);
@@ -507,7 +540,7 @@ fn upload_skip_and_overwrite() {
     assert_eq!(fs::read_dir(up.join("d")).unwrap().count(), 2);
     assert!(!up.join("d (1)").exists());
 
-    let f = start_with(OnExist::Overwrite);
+    let f = start_with(OnExist::Overwrite, "k7m2qp");
     let up = f.dir.path().join("up");
     let mut c = Conn::new(&f.addr);
     let cookie = login(&mut c, &f.key);
@@ -855,6 +888,7 @@ fn upload_into_the_folder_shown() {
         roots: vec![up.clone()],
         upload_dir: Some(up.clone()),
         key: "k7m2qp".into(),
+        open_on_cable: false,
         apps: vec![],
         from_app: false,
         on_exist: OnExist::Rename,

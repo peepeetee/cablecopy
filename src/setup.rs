@@ -16,6 +16,9 @@ pub const REMOTE_SCOPE: &str = "169.254.0.0/16,fe80::/10";
 pub const RULE_TCP: &str = "cablecopy";
 pub const RULE_UDP: &str = "cablecopy-discovery";
 pub const RULE_WEB: &str = "cablecopy-web";
+/// Port 80 for the share page, for this program only: other web servers on
+/// the machine stay as closed as they were.
+pub const RULE_WEB80: &str = "cablecopy-web-80";
 /// Rules made by `setup` under the former names, usb4xfer and tbxfer: replaced by the
 /// rules above when `setup` runs, removed by `setup --undo`.
 pub const OLD_RULES: [&str; 6] = [
@@ -60,17 +63,42 @@ pub fn sh_quote(s: &str) -> String {
 /// because another interface (Tailscale, a VPN) claims 169.254.0.0/16 with
 /// a better metric, which keeps browsers and other programs that cannot pin
 /// their sockets from reaching the peer.
-pub fn windows_script(port: u16, undo: bool, metric_ifs: &[u32]) -> String {
+/// Whether an address without a port works: Windows needs the rule that
+/// `setup` adds for port 80 (and this program's path). Elsewhere binding
+/// the port is the only question.
+pub fn short_port_allowed() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let name = format!("name={RULE_WEB80}");
+    Command::new("netsh")
+        .args(["advfirewall", "firewall", "show", "rule", &name, "verbose"])
+        .output()
+        .is_ok_and(|o| {
+            // Labels are translated, values are not.
+            String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains(&exe.display().to_string().to_lowercase())
+        })
+}
+
+pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> String {
     let udp = crate::discovery_port(port);
     let mut s = String::from("$ErrorActionPreference = 'Continue'\n");
-    for r in [RULE_TCP, RULE_UDP, RULE_WEB].iter().chain(&OLD_RULES) {
+    for r in [RULE_TCP, RULE_UDP, RULE_WEB, RULE_WEB80]
+        .iter()
+        .chain(&OLD_RULES)
+    {
         s += &format!(
             "Remove-NetFirewallRule -DisplayName {} -ErrorAction SilentlyContinue\n",
             ps_quote(r)
         );
     }
     if undo {
-        s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web (and those of the former names usb4xfer and tbxfer)'\n";
+        s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80 (and those of the former names usb4xfer and tbxfer)'\n";
         s += "foreach ($x in (Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'USB4|Thunderbolt' })) {\n\
                 $i = Get-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue\n\
                 if ($i -and $i.AutomaticMetric -ne 'Enabled') {\n\
@@ -97,7 +125,14 @@ pub fn windows_script(port: u16, undo: bool, metric_ifs: &[u32]) -> String {
          Write-Output 'added firewall rule {udpn}: inbound UDP {udp} from link-local peers'\n\
          New-NetFirewallRule -DisplayName {webr} -Description 'cablecopy web: browser downloads over Thunderbolt/USB4' \
          -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web} -RemoteAddress {remote} -Profile Any | Out-Null\n\
-         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from link-local peers'\n",
+         Write-Output 'added firewall rule {webn}: inbound TCP {web} (cablecopy web) from link-local peers'\n\
+         New-NetFirewallRule -DisplayName {web80r} -Description 'cablecopy web: address without a port' \
+         -Direction Inbound -Action Allow -Protocol TCP -LocalPort {web80} -Program {exe} -RemoteAddress {remote} -Profile Any | Out-Null\n\
+         Write-Output 'added firewall rule {web80n}: inbound TCP {web80} (cablecopy web, this program only) from link-local peers'\n",
+        web80 = cablecopy::web::SHORT_PORT,
+        web80r = ps_quote(RULE_WEB80),
+        web80n = RULE_WEB80,
+        exe = ps_quote(exe),
         web = cablecopy::web::WEB_PORT,
         webr = ps_quote(RULE_WEB),
         webn = RULE_WEB,
@@ -179,7 +214,8 @@ fn setup_windows(o: &Opts) -> Result<()> {
              programs reach the peer over the cable (--keep-metric to leave it)"
         );
     }
-    let script = windows_script(o.port, o.undo, &metric_ifs);
+    let exe = std::env::current_exe()?.display().to_string();
+    let script = windows_script(o.port, &exe, o.undo, &metric_ifs);
     if o.dry_run {
         println!("would run elevated (one UAC prompt):\n{script}");
         return Ok(());
@@ -737,6 +773,8 @@ mod tests {
         assert_eq!(cmds, ["ip link set dev 'thunderbolt0' mtu 1500"]);
     }
 
+    const EXE: &str = "C:\\Tools\\cablecopy.exe";
+
     #[test]
     fn quoting() {
         assert_eq!(
@@ -751,8 +789,16 @@ mod tests {
     }
 
     #[test]
+    fn windows_script_port_80_is_for_this_program() {
+        let s = windows_script(46702, EXE, false, &[]);
+        assert!(s.contains(
+            "-LocalPort 80 -Program 'C:\\Tools\\cablecopy.exe' -RemoteAddress '169.254.0.0/16','fe80::/10'"
+        ));
+    }
+
+    #[test]
     fn windows_script_scopes_rules_to_link_local() {
-        let s = windows_script(46702, false, &[]);
+        let s = windows_script(46702, EXE, false, &[]);
         assert!(s.contains(
             "-Protocol TCP -LocalPort 46702 -RemoteAddress '169.254.0.0/16','fe80::/10'"
         ));
@@ -764,7 +810,7 @@ mod tests {
         ));
         assert!(s.contains("-NetworkCategory Private"));
         assert!(!s.contains("InterfaceMetric"));
-        let u = windows_script(46702, true, &[]);
+        let u = windows_script(46702, EXE, true, &[]);
         assert!(u.contains("Remove-NetFirewallRule") && !u.contains("New-NetFirewallRule"));
         assert!(u.contains("-AutomaticMetric Enabled"));
         assert!(u.contains("-DisplayName 'cablecopy-web'"));
@@ -780,7 +826,7 @@ mod tests {
 
     #[test]
     fn windows_script_lowers_metric_when_asked() {
-        let s = windows_script(46702, false, &[17, 23]);
+        let s = windows_script(46702, EXE, false, &[17, 23]);
         assert!(s.contains(
             "Set-NetIPInterface -InterfaceIndex 17 -AddressFamily IPv4 -InterfaceMetric 1"
         ));

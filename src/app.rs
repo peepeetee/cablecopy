@@ -190,6 +190,8 @@ struct Receiving {
 struct Sharing {
     web: Arc<WebServer>,
     ls: Listeners,
+    /// The same on port 80, if that could be bound.
+    short: Option<Listeners>,
     roots: Vec<PathBuf>,
     /// This machine's mDNS name, once it is known to resolve to a link
     /// address here.
@@ -1003,6 +1005,7 @@ impl App {
             roots: roots.clone(),
             upload_dir: Some(dir),
             key: web::new_key(),
+            open_on_cable: self.cfg.bind.is_none(),
             apps: self.cfg.apps.clone(),
             from_app: true,
             on_exist: OnExist::Rename,
@@ -1016,6 +1019,20 @@ impl App {
             Arc::new(move |c| w2.clone().handle_conn(c)),
         )
         .map_err(|e| format!("{e:#}"))?;
+        // Port 80 too, for an address without a port, where it is free.
+        let short = (self.cfg.web_port == web::WEB_PORT
+            && self.cfg.bind.is_none()
+            && crate::setup::short_port_allowed())
+        .then(|| {
+            let w3 = w.clone();
+            listen(
+                web::SHORT_PORT,
+                None,
+                Arc::new(move |c| w3.clone().handle_conn(c)),
+            )
+            .ok()
+        })
+        .flatten();
         self.logln("sharing via browser".into());
         // The mDNS name, if it resolves to one of the IPv4 addresses here
         // (IPv6 link-local addresses need a zone, which browsers refuse).
@@ -1045,6 +1062,7 @@ impl App {
         *sh = Some(Sharing {
             web: w,
             ls,
+            short,
             roots,
             mdns,
         });
@@ -1060,12 +1078,26 @@ impl App {
         // IPv4 only: a browser cannot use an IPv6 link-local address (no
         // zone in URLs). Plus the mDNS name where it resolves to the link.
         let v4: Vec<SocketAddr> = s.ls.addrs().into_iter().filter(|a| a.is_ipv4()).collect();
+        let short = s.short.as_ref().map(|l| l.addrs()).unwrap_or_default();
+        let port_at = |a: &SocketAddr| match short.iter().any(|x| x.ip() == a.ip()) {
+            true => web::SHORT_PORT,
+            false => a.port(),
+        };
         let mut urls: Vec<String> = v4
             .iter()
-            .map(|a| format!("http://{}:{}/?k={key}", a.ip(), a.port()))
+            .map(|a| crate::webcli::url(a.ip(), port_at(a)))
             .collect();
+        // For the QR code: nothing to type, so the key is in it.
+        let first = v4.first().map(|a| {
+            let u = crate::webcli::url(a.ip(), port_at(a));
+            match s.web.asks_key_at(&a.ip()) {
+                true => format!("{u}/?k={key}"),
+                false => u,
+            }
+        });
+        let asks = v4.iter().any(|a| s.web.asks_key_at(&a.ip()));
         if let (Some(n), Some(a)) = (s.mdns.lock().unwrap().as_ref(), v4.first()) {
-            urls.push(format!("http://{n}:{}/?k={key}", a.port()));
+            urls.push(crate::webcli::url(n, port_at(a)));
         }
         let active: Vec<Value> = s
             .web
@@ -1077,8 +1109,8 @@ impl App {
             })
             .collect();
         // For docs or a device on the same link: phones rarely are on it.
-        let qr = urls.first().map(|u| web::qr_svg(u));
-        json!({"on": true, "key": key, "urls": urls, "qr": qr, "roots": s.roots.iter().map(|r| show_path(r)).collect::<Vec<_>>(), "active": active})
+        let qr = first.map(|u| web::qr_svg(&u));
+        json!({"on": true, "key": asks.then_some(key), "urls": urls, "qr": qr, "roots": s.roots.iter().map(|r| show_path(r)).collect::<Vec<_>>(), "active": active})
     }
 
     // ---- HTTP -----------------------------------------------------------
@@ -1901,7 +1933,7 @@ mod tests {
         assert_eq!(s["on"], true);
         let key = s["key"].as_str().unwrap().to_string();
         let url = s["urls"][0].as_str().unwrap().to_string();
-        assert!(url.ends_with(&format!("/?k={key}")), "{url}");
+        assert!(!url.contains("k="), "{url}");
         let port: u16 = url
             .split(':')
             .nth(2)

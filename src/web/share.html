@@ -110,7 +110,7 @@
 
   <footer class="foot muted small">
     Single files resume if the connection drops; uploads larger than 64 MiB resume too.
-    Links work only in browsers that entered the key (copied links include it).
+    Links work only in browsers that opened this page (copied links include the key, if there is one).
   </footer>
 </main>
 
@@ -135,9 +135,9 @@
     <b id="qrt">Open this page on another device</b>
     <button id="qrx" class="btn icon" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
-  <img id="qrimg" alt="QR code of this page's address with the access key" width="200" height="200">
+  <img id="qrimg" alt="QR code of this page's address" width="200" height="200">
   <div class="cmd"><code id="qrurl"></code><button id="qrcopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
-  <p class="small muted">The address includes the access key. It works on a device connected to
+  <p class="small muted"><span id="qrkey">The address includes the access key. </span>It works on a device connected to
     this link (the USB4 cable or the same local network as this address); phones usually are not.</p>
 </dialog>
 

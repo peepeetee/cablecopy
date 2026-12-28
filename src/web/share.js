@@ -3,6 +3,8 @@
 var B = JSON.parse(document.getElementById('boot').textContent);
 var $ = function (id) { return document.getElementById(id); };
 var ls = B.ls, sel = new Set(), filter = '', seen = null;
+// No key over a direct cable: links are plain addresses then.
+var KEYQ = B.key ? '?k=' + encodeURIComponent(B.key) : '', KEYNOTE = B.key ? ' (it includes the access key)' : '';
 var sort = { key: 'name', desc: false };
 try { var ss = JSON.parse(localStorage.getItem('cablecopy.sort')); if (ss && ss.key) sort = ss; } catch (e) {}
 
@@ -212,7 +214,7 @@ function row(it) {
   if (v === 'pdf') acts.appendChild(el('a', { cls: 'btn icon', href: itemUrl('v', it.n), target: '_blank', rel: 'noopener', title: 'Open in a new tab', 'aria-label': 'Open ' + it.n + ' in a new tab' }, [icon('ext')]));
   else if (v) acts.appendChild(el('button', { type: 'button', cls: 'btn icon', title: 'Preview', 'aria-label': 'Preview ' + it.n, onclick: function () { preview(it.n); } }, [icon('eye')]));
   if (!it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: 'Copy download link', 'aria-label': 'Copy download link for ' + it.n, onclick: function () {
-    copy(location.origin + itemUrl('f', it.n) + '?k=' + encodeURIComponent(B.key), 'Link copied (it includes the access key)');
+    copy(location.origin + itemUrl('f', it.n) + KEYQ, 'Link copied' + KEYNOTE);
   } }, [icon('link')]));
   acts.appendChild(it.d
     ? el('a', { cls: 'btn icon', href: zipUrl(it.n), title: 'Download as .zip', 'aria-label': 'Download ' + it.n + ' as .zip', onclick: function () { zipToast(it.n, it); } }, [icon('download')])
@@ -439,14 +441,15 @@ pv.addEventListener('keydown', function (e) {
 /* ---------- QR / open elsewhere ---------- */
 var qrd = $('qrd');
 $('qrbtn').addEventListener('click', function () {
-  var url = location.origin + '/?k=' + encodeURIComponent(B.key);
+  var url = location.origin + '/' + KEYQ;
+  $('qrkey').hidden = !B.key;
   $('qrurl').textContent = url;
   $('qrimg').src = '/qr.svg';
   qrd.showModal();
 });
 $('qrx').addEventListener('click', function () { qrd.close(); });
 qrd.addEventListener('click', function (e) { if (e.target === qrd) qrd.close(); });
-$('qrcopy').addEventListener('click', function () { copy($('qrurl').textContent, 'Address copied (it includes the access key)'); });
+$('qrcopy').addEventListener('click', function () { copy($('qrurl').textContent, 'Address copied' + KEYNOTE); });
 
 /* ---------- uploads ---------- */
 var CHUNK = 64 << 20, MAXC = 3, ups = [], active = 0, uid = 0;

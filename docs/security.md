@@ -43,8 +43,13 @@ requests whose `Host` or `Origin` is not 127.0.0.1/localhost on its port
 are refused (DNS rebinding). Any program running as you on the same
 computer could still talk to it, as it could run cablecopy itself.
 
-`cablecopy web` is separate: it needs its access key, but serves plain HTTP,
-meant for the direct cable only. Do not run `serve --any --open` on a shared
+`cablecopy web` is separate: plain HTTP, meant for the direct cable only.
+There it asks for no key, so anyone using the computer at the other end can
+download the shared files and upload; `--with-key` asks for one. Over anything
+else (`--any`, `--bind`, a port with a routable address) it always asks. The
+4-digit key allows ten wrong tries. Without a key the page answers only when
+asked for by IP address or `.local` name, so that a web site cannot read it
+through the other computer's browser (DNS rebinding). Do not run `serve --any --open` on a shared
 network.
 
 **Which interfaces.** cablecopy listens only on cable links: interfaces the

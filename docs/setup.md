@@ -22,7 +22,7 @@ macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
    USB4 / Thunderbolt driver from the laptop vendor.
 2. Wait until it shows a `169.254.x.x` address (`ipconfig`; can take a minute).
 3. Run **`cablecopy setup`** once. It shows one UAC prompt, then adds inbound
-   firewall rules for TCP 46702, UDP 46703 and TCP 46704 (`cablecopy web`) that
+   firewall rules for TCP 46702, UDP 46703 and TCP 46704 and 80 (`cablecopy web`; 80 only for this program) that
    accept **only link-local peers** (169.254.0.0/16, fe80::/10), and marks the USB4 network as Private.
    If another interface (Tailscale, a VPN) claims 169.254.0.0/16 with a
    better metric, it also sets the USB4 adapter's IPv4 interface metric to 1
@@ -37,6 +37,7 @@ macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
    New-NetFirewallRule -DisplayName cablecopy -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
    New-NetFirewallRule -DisplayName cablecopy-discovery -Direction Inbound -Protocol UDP -LocalPort 46703 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
    New-NetFirewallRule -DisplayName cablecopy-web -Direction Inbound -Protocol TCP -LocalPort 46704 -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-web-80 -Direction Inbound -Protocol TCP -LocalPort 80 -Program C:\path\to\cablecopy.exe -RemoteAddress 169.254.0.0/16,fe80::/10 -Action Allow
    ```
 
 ## Linux
@@ -87,8 +88,9 @@ left alone: `interfaces` says "not a direct cable: on a network". `serve
 
 What this cannot tell apart: a switch with no DHCP server and no router,
 joining a few machines that all gave themselves addresses, looks like one
-cable. Receivers still only accept paired senders and the share page still
-needs its key, so keep `serve --open` for a cable you can see both ends of.
+cable. Receivers still only accept paired senders, but the share page asks for
+no key there: use `cablecopy web --with-key`, and keep `serve --open` for a
+cable you can see both ends of.
 
 `setup` does not raise the MTU of an Ethernet port. 1500 is fine up to
 about 10 Gb/s.

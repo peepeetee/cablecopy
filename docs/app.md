@@ -25,7 +25,7 @@ opens a window in your default browser, served only to this computer
   folder, whether unpaired machines may send, and the recent transfers.
 - **Doctor**: runs `cablecopy doctor` and shows the checks.
 - **Share via browser**: starts [browser mode](browser-mode.md) for a computer without
-  cablecopy and shows the address and access key to type there (IPv4 addresses
+  cablecopy and shows the address to type there, and the key where one is asked (IPv4 addresses
   and the mDNS name; browsers cannot open IPv6 link-local addresses).
 
 `cablecopy app --receive` starts receiving at once; `--no-browser` only prints

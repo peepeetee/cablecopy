@@ -168,8 +168,8 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
       <div id="sinfo" class="hide" style="margin-top:14px">
         <div class="sub">On the other computer, open:</div>
         <div id="surls"></div>
-        <div style="margin-top:10px"><span class="sub">Access key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
-        <div id="sqr" style="margin-top:10px;width:132px;height:132px;background:#fff;border-radius:6px" title="The first address, with the key, as a QR code"></div>
+        <div id="skeyrow" style="margin-top:10px"><span class="sub">Then type this key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
+        <div id="sqr" style="margin-top:10px;width:132px;height:132px;background:#fff;border-radius:6px" title="The first address as a QR code"></div>
         <div class="sub" id="sroots" style="margin-top:8px"></div>
         <div id="sact" style="margin-top:8px"></div>
       </div>
@@ -283,7 +283,7 @@ $('drun').onclick=function(){api('POST','/api/doctor').then(refresh).catch(funct
 
 function renderShare(){var s=S.share||{};$('sdot').classList.toggle('hide',!s.on);$('son').classList.toggle('hide',!!s.on);$('soff').classList.toggle('hide',!s.on);$('sinfo').classList.toggle('hide',!s.on);
 if(s.on){$('surls').innerHTML=(s.urls&&s.urls.length)?s.urls.map(function(u){return '<div class="url">'+esc(u)+'</div>'}).join(''):'<div class="sub">No cable address yet; it appears here when the link comes up.</div>';
-$('skey').textContent=s.key;if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);$('sroots').textContent='Sharing '+(s.roots||[]).join(', ');
+$('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(s.qr!==renderShare.qr){renderShare.qr=s.qr;$('sqr').innerHTML=s.qr||''}$('sqr').classList.toggle('hide',!s.qr);$('sroots').textContent='Sharing '+(s.roots||[]).join(', ');
 $('sact').innerHTML=(s.active||[]).map(function(x){return '<div class="sub">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+' '+hb(x.done)+' of '+hb(x.total)+'</div>'}).join('')}}
 $('son').onclick=function(){$('serr').textContent='';api('POST','/api/share',{on:true}).then(refresh).catch(function(e){$('serr').textContent=e.message})};
 $('soff').onclick=function(){api('POST','/api/share',{on:false}).then(refresh)};

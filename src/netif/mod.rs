@@ -190,6 +190,19 @@ pub fn direct_cable(addrs: &[IfAddr]) -> Option<Result<(), IpAddr>> {
     Some(routable.map_or(Ok(()), Err))
 }
 
+/// Whether `ip` is our link-local IPv4 address on a cable link that has no
+/// routable address, so that only the computer at the other end reaches it.
+/// Stricter than being a candidate: a Thunderbolt Ethernet adapter or a
+/// Thunderbolt Bridge on a home network is not one.
+pub fn is_cable_ip(ifs: &[Iface], ip: &IpAddr) -> bool {
+    is_link_local4(ip)
+        && ifs.iter().any(|i| {
+            i.kind != Kind::Other
+                && i.addrs.iter().any(|a| a.ip == *ip)
+                && direct_cable(&i.addrs) == Some(Ok(()))
+        })
+}
+
 /// All interfaces, classified, Thunderbolt first.
 pub fn list() -> io::Result<Vec<Iface>> {
     let mut out = list_raw()?;

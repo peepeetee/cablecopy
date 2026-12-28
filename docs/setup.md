@@ -22,7 +22,7 @@ macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
    USB4 / Thunderbolt driver from the laptop vendor.
 2. Wait until it shows a `169.254.x.x` address (`ipconfig`; can take a minute).
 3. Run **`cablecopy setup`** once. It shows one UAC prompt, then adds inbound
-   firewall rules for TCP 46702, UDP 46703 and TCP 46704 and 80 (`cablecopy web`; 80 only for this program) that
+   firewall rules for TCP 46702, UDP 46703 and TCP 46704-46713 (`cablecopy web`; also 80 and any port you choose, only for this program) that
    accept **only the other end of a cable** (169.254.0.0/16, fe80::/10, and the few
    addresses `web --dhcp` gives out), and marks the USB4 network as Private.
    If another interface (Tailscale, a VPN) claims 169.254.0.0/16 with a
@@ -37,8 +37,9 @@ macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
    ```powershell
    New-NetFirewallRule -DisplayName cablecopy -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
    New-NetFirewallRule -DisplayName cablecopy-discovery -Direction Inbound -Protocol UDP -LocalPort 46703 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
-   New-NetFirewallRule -DisplayName cablecopy-web -Direction Inbound -Protocol TCP -LocalPort 46704 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-web -Direction Inbound -Protocol TCP -LocalPort 46704-46713 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
    New-NetFirewallRule -DisplayName cablecopy-web-80 -Direction Inbound -Protocol TCP -LocalPort 80 -Program C:\path\to\cablecopy.exe -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
+   New-NetFirewallRule -DisplayName cablecopy-web-any-port -Direction Inbound -Protocol TCP -LocalPort Any -Program C:\path\to\cablecopy.exe -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
    ```
 
 ## Linux
@@ -56,7 +57,7 @@ brings the link up and sets MTU 9000 (`ip link set dev thunderbolt0 mtu
 9000`), with one pkexec (desktop) or sudo prompt; `--undo` restores 1500,
 `--dry-run` shows the commands. It does not touch the firewall, but prints
 the rules: for ufw, `sudo ufw allow from 169.254.0.0/16 to any port 46702
-proto tcp` (and UDP 46703, TCP 46704, and the same for fe80::/10); for
+proto tcp` (and UDP 46703, TCP 46704:46713, and the same for fe80::/10); for
 firewalld, `sudo firewall-cmd --permanent --zone=trusted
 --add-interface=thunderbolt0 && sudo firewall-cmd --reload`. If the link
 has no 169.254 address (IPv6 link-local works without one), it prints a

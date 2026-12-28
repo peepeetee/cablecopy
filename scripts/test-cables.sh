@@ -131,7 +131,7 @@ t_clash() {
     ip -n $P-a5 link add home0 type veth peer name home1; ip -n $P-a5 link set home1 up; ip -n $P-a5 link set home0 up
     ip -n $P-a5 addr add 192.168.67.20/24 dev home0
     share a5; ask b5
-    said a5 'this computer is 172.16.67.1 .*(192.168.67.1 is in use' 10 || fail "$(cat "$T/a5/log")"
+    said a5 'this computer is 172.16.67.1 .*(the range of 192.168.67.1 is in use' 10 || fail "$(cat "$T/a5/log")"
     said a5 'connected as 172.16.67.2' 10 || fail "no lease"
     until_ok 5 on b5 curl -fsS --max-time 2 http://172.16.67.1/ || fail "page"
     kill $(pids a5 web); until_ok 4 clean a5 || fail "address left"
@@ -227,6 +227,23 @@ t_two_names() {
     said h3 '^    Ethernet (cable2): 169.254.20.20$' 1 || fail "$(cat "$T/h3/log")"
     on h3 "$BIN" interfaces | grep -q 'connected: l3 (169.254.10.10' || fail "interfaces: $(on h3 "$BIN" interfaces)"
 }
+t_port() {
+    pc a9; pc b9; cable a9 b9; self a9 169.254.9.1; self b9 169.254.9.2
+    port= share a9 --with-key
+    said a9 '^      http://169.254.9.1$' 8 || fail "first: $(cat "$T/a9/log")"
+    echo second >"$T/a9/second.txt"
+    web() { on a9 "$BIN" web "$T/a9/second.txt" --no-upload "$@" </dev/null; }
+    # A second one takes the next port, and says so.
+    web >"$T/a9/log2" 2>&1 &
+    until_ok 8 grep -q '^      http://169.254.9.1:46705$' "$T/a9/log2" || fail "second: $(cat "$T/a9/log2")"
+    until_ok 5 sh -c "ip netns exec $P-b9 curl -fsS --max-time 2 http://169.254.9.1:46705/ | grep -q second.txt" || fail "second page"
+    # A chosen port is not replaced.
+    web --port 46704 >"$T/a9/log3" 2>&1 && fail "shared on a port in use"
+    grep -q 'port 46704 is in use on 169.254.9.1' "$T/a9/log3" || fail "chosen: $(cat "$T/a9/log3")"
+    web --port 50123 >"$T/a9/log4" 2>&1 &
+    until_ok 8 on b9 curl -fsS --max-time 2 http://169.254.9.1:50123/ || fail "chosen: $(cat "$T/a9/log4")"
+    until_ok 5 grep -q '^      http://169.254.9.1:50123$' "$T/a9/log4" || fail "chosen: $(cat "$T/a9/log4")"
+}
 t_two_dhcp() {
     pc h4; pc l4; pc r4; cable h4 l4 cable1; cable h4 r4 cable2
     port='--dhcp-port cable1 --dhcp-port cable2' share h4; ask l4; ask r4
@@ -258,7 +275,7 @@ t_two_hosts_first() {
     said r5 'gave this one 172.16.67.2' 30 || fail "right: $(cat "$T/r5/log")"
 }
 
-[ $# -gt 1 ] && tests="${*:2}" || tests="plain crash router_there router_later clash both switch unplug two two_ipv4 two_names two_dhcp two_hosts_first"
+[ $# -gt 1 ] && tests="${*:2}" || tests="plain crash router_there router_later clash both switch unplug two two_ipv4 two_names port two_dhcp two_hosts_first"
 bad=0
 for t in $tests; do (t_$t && echo "ok $t" || { echo "FAILED $t"; exit 1; }) >"$T/$t.out" 2>&1 & pids="${pids:-} $!"; done
 for p in $pids; do wait "$p" || bad=1; done

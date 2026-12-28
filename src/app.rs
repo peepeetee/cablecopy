@@ -65,7 +65,7 @@ pub struct AppConfig {
     /// `None`: the Thunderbolt addresses.
     pub bind: Option<String>,
     /// Port of "Share via browser".
-    pub web_port: u16,
+    pub web_ports: Vec<u16>,
     pub auth: Arc<Auth>,
     /// Look for peers and announce this receiver (off in tests).
     pub discovery: bool,
@@ -100,6 +100,7 @@ enum Src {
 /// they poll).
 struct Listeners {
     stop: Arc<AtomicBool>,
+    threads: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     addrs: Arc<Mutex<Vec<SocketAddr>>>,
 }
 
@@ -112,7 +113,18 @@ impl Listeners {
 impl Drop for Listeners {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // So that the port is free when this returns.
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap());
+        for t in threads {
+            let _ = t.join();
+        }
     }
+}
+
+/// Whether the share page is on port 80 as well: not if another port was
+/// asked for.
+fn short_too(port: Option<u16>) -> bool {
+    port.is_none_or(|p| p == web::WEB_PORT)
 }
 
 /// The same address on the same interface, whatever the port.
@@ -132,15 +144,17 @@ type Handler = Arc<dyn Fn(TcpStream) + Send + Sync>;
 fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> {
     let stop = Arc::new(AtomicBool::new(false));
     let addrs: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+    let threads: Arc<Mutex<Vec<_>>> = Arc::default();
     let start = {
         let (stop, addrs, handler) = (stop.clone(), addrs.clone(), handler.clone());
+        let threads = threads.clone();
         move |a: SocketAddr, ifindex: u32| -> io::Result<()> {
             let lns = connect::listen(a, ifindex)?;
             addrs.lock().unwrap().push(lns[0].local_addr()?);
             for ln in lns {
                 ln.set_nonblocking(true)?;
                 let (stop, handler, addrs) = (stop.clone(), handler.clone(), addrs.clone());
-                std::thread::spawn(move || {
+                let t = std::thread::spawn(move || {
                     let me = ln.local_addr().ok();
                     while !stop.load(Ordering::SeqCst) {
                         match ln.accept() {
@@ -155,6 +169,7 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
                     }
                     addrs.lock().unwrap().retain(|x| Some(*x) != me);
                 });
+                threads.lock().unwrap().push(t);
             }
             Ok(())
         }
@@ -163,7 +178,11 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
         for a in netif::resolve(&netif::with_port(b, port))? {
             start(a, 0).with_context(|| format!("listen on {}", netif::dial_string(&a)))?;
         }
-        return Ok(Listeners { stop, addrs });
+        return Ok(Listeners {
+            stop,
+            threads,
+            addrs,
+        });
     }
     let mut in_use = None;
     for (a, i) in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
@@ -196,7 +215,11 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
             }
         }
     });
-    Ok(Listeners { stop, addrs })
+    Ok(Listeners {
+        stop,
+        threads,
+        addrs,
+    })
 }
 
 struct Receiving {
@@ -210,6 +233,9 @@ struct Receiving {
 struct Sharing {
     web: Arc<WebServer>,
     ls: Listeners,
+    port: u16,
+    /// What to run if the Windows firewall may block the port.
+    setup_cmd: Option<String>,
     /// The same on port 80, if that could be bound.
     short: Option<Listeners>,
     /// This machine's mDNS name, once it is known to resolve to a link
@@ -226,6 +252,8 @@ struct ShareSet {
     /// Ask for a key on a direct cable too.
     with_key: bool,
     on_exist: OnExist,
+    /// None: the first free one of [`web::WEB_PORTS`].
+    port: Option<u16>,
 }
 
 /// A pairing code shown here, waiting for the other machine.
@@ -448,6 +476,8 @@ struct ShareReq {
     uploads: Option<bool>,
     with_key: Option<bool>,
     on_exist: Option<String>,
+    /// 0: automatic.
+    port: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -501,6 +531,7 @@ impl App {
                 uploads: true,
                 with_key: false,
                 on_exist: OnExist::Rename,
+                port: None,
             }),
             next_share: AtomicU64::new(1),
             drops: Hub::default(),
@@ -1121,6 +1152,10 @@ impl App {
         if let Some(e) = q.on_exist {
             set.on_exist = OnExist::parse(&e).ok_or_else(|| format!("unknown on-exist {e:?}"))?;
         }
+        if let Some(p) = q.port {
+            let p = u16::try_from(p).map_err(|_| "the port must be a number from 1 to 65535")?;
+            set.port = (p != 0).then_some(p);
+        }
         if q.on == Some(false) {
             if self.share.lock().unwrap().take().is_some() {
                 self.logln("stopped sharing via browser".into());
@@ -1135,11 +1170,29 @@ impl App {
     /// Use `set` if sharing is on, or turn it on with it.
     fn share_apply(self: &Arc<Self>, set: &ShareSet, start: bool) -> Result<(), String> {
         let mut sh = self.share.lock().unwrap();
-        if let Some(s) = sh.as_ref() {
-            return s
-                .web
-                .set(self.share_settings(set)?)
-                .map_err(|e| e.to_string());
+        if let Some(s) = sh.as_mut() {
+            let new = self.share_settings(set)?;
+            // On to the new port first: that can fail. Transfers go on.
+            let stay = match set.port {
+                Some(p) => p == s.port,
+                None => self.cfg.web_ports.contains(&s.port),
+            };
+            let moved = match stay {
+                true => None,
+                false => Some(self.share_listen(&s.web, set.port)?),
+            };
+            s.web.set(new).map_err(|e| e.to_string())?;
+            if let Some((port, ls)) = moved {
+                s.setup_cmd = crate::setup::port_needs_setup(port);
+                (s.port, s.ls) = (port, ls);
+                self.logln(format!("sharing on port {port} now"));
+            }
+            if !short_too(set.port) {
+                s.short = None;
+            } else if s.short.is_none() {
+                s.short = self.share_listen_short(&s.web);
+            }
+            return Ok(());
         }
         if !start {
             return Ok(());
@@ -1157,28 +1210,12 @@ impl App {
         })
         .map_err(|e| e.to_string())?;
         w.set(first).map_err(|e| e.to_string())?;
-        let w2 = w.clone();
-        let ls = listen(
-            self.cfg.web_port,
-            self.cfg.bind.as_deref(),
-            Arc::new(move |c| w2.clone().handle_conn(c)),
-        )
-        .map_err(|e| format!("{e:#}"))?;
-        // Port 80 too, for an address without a port, where it is free.
-        let short = (self.cfg.web_port == web::WEB_PORT
-            && self.cfg.bind.is_none()
-            && crate::setup::short_port_allowed())
-        .then(|| {
-            let w3 = w.clone();
-            listen(
-                web::SHORT_PORT,
-                None,
-                Arc::new(move |c| w3.clone().handle_conn(c)),
-            )
-            .ok()
-        })
-        .flatten();
-        self.logln("sharing via browser".into());
+        let (port, ls) = self.share_listen(&w, set.port)?;
+        let short = match short_too(set.port) {
+            true => self.share_listen_short(&w),
+            false => None,
+        };
+        self.logln(format!("sharing via browser on port {port}"));
         // The mDNS name, if it resolves to one of the IPv4 addresses here
         // (IPv6 link-local addresses need a zone, which browsers refuse).
         let mdns: Arc<Mutex<Option<String>>> = Arc::default();
@@ -1207,10 +1244,44 @@ impl App {
         *sh = Some(Sharing {
             web: w,
             ls,
+            port,
+            setup_cmd: crate::setup::port_needs_setup(port),
             short,
             mdns,
         });
         Ok(())
+    }
+
+    /// Listen for browsers on `port`, or on the first free one.
+    fn share_listen(
+        &self,
+        w: &Arc<WebServer>,
+        port: Option<u16>,
+    ) -> Result<(u16, Listeners), String> {
+        let ports = port.map_or_else(|| self.cfg.web_ports.clone(), |p| vec![p]);
+        let bind = self.cfg.bind.as_deref();
+        let port = connect::free_port(&ports, |p| match bind {
+            Some(b) => netif::resolve(&netif::with_port(b, p))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|a| (a, 0))
+                .collect(),
+            None => netif::listen_addrs(&netif::candidates().unwrap_or_default(), p),
+        })?;
+        let w = w.clone();
+        let ls = listen(port, bind, Arc::new(move |c| w.clone().handle_conn(c)))
+            .map_err(|e| format!("{e:#}"))?;
+        Ok((port, ls))
+    }
+
+    /// Port 80 too, for an address without a port, where it is free.
+    fn share_listen_short(&self, w: &Arc<WebServer>) -> Option<Listeners> {
+        if self.cfg.bind.is_some() || !crate::setup::short_port_allowed() {
+            return None;
+        }
+        let w = w.clone();
+        let handler = Arc::new(move |c| w.clone().handle_conn(c));
+        listen(web::SHORT_PORT, None, handler).ok()
     }
 
     fn share_json(&self) -> Value {
@@ -1233,6 +1304,7 @@ impl App {
         let mut out = json!({
             "on": false, "items": items, "dir": dir, "uploads": set.uploads,
             "with_key": set.with_key, "on_exist": set.on_exist.as_str(),
+            "port": set.port.unwrap_or(0),
         });
         let sh = self.share.lock().unwrap();
         let Some(s) = sh.as_ref() else {
@@ -1303,7 +1375,11 @@ impl App {
                        "secs": f.secs, "error": f.error, "peer": f.peer})
             })
             .collect();
+        // Nothing to say while port 80 serves every cable.
+        let blocked = v4.iter().any(|a| port_at(a) == s.port);
         out["on"] = true.into();
+        out["using"] = json!(s.port);
+        out["setup"] = json!(s.setup_cmd.as_ref().filter(|_| blocked));
         out["key"] = json!(asks.then_some(key));
         out["urls"] = json!(urls);
         out["links"] = json!(links);
@@ -1728,7 +1804,7 @@ pub fn cmd_app(a: AppArgs) -> Result<()> {
         dir: a.dir.unwrap_or_else(crate::default_dir),
         recv_port: cablecopy::DEFAULT_PORT,
         bind: None,
-        web_port: crate::web_port(),
+        web_ports: web::WEB_PORTS.collect(),
         auth: crate::load_auth()?,
         discovery: true,
         doctor_cmd: exe
@@ -1790,7 +1866,7 @@ mod tests {
             dir: tmp.path().join("rx"),
             recv_port: 0,
             bind: Some("127.0.0.1".into()),
-            web_port: 0,
+            web_ports: vec![0],
             auth: Arc::new(Auth::ephemeral()),
             discovery: false,
             doctor_cmd,
@@ -2255,6 +2331,49 @@ mod tests {
         assert!(out.contains("cablecopy app window"), "{out}");
         let s = t.ok("POST", "/api/share", json!({"on": false}));
         assert_eq!(s["on"], false);
+    }
+
+    #[test]
+    fn share_port_fallback_and_choice() {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = held.local_addr().unwrap().port();
+        let free = || {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let (next, mine) = (free(), free());
+        let t = app_with(|c| c.web_ports = vec![taken, next]);
+        let url = |p: u16| json!(format!("http://127.0.0.1:{p}"));
+        let set = |v: Value| t.ok("POST", "/api/share", v);
+
+        // The first is taken: the next one, also when started again at once.
+        for _ in 0..3 {
+            let s = set(json!({"on": true}));
+            assert_eq!((&s["urls"][0], &s["port"]), (&url(next), &json!(0)));
+            assert!(share_get(&s, "/", "").0.starts_with("HTTP/1.1 303"));
+            set(json!({"on": false}));
+        }
+        // One that is chosen is used, or refused; never replaced.
+        let (c, e) = t.api("POST", "/api/share", json!({"on": true, "port": taken}));
+        let e = e.to_string();
+        assert!(
+            c == 400 && e.contains(&format!("port {taken} is in use")),
+            "{c} {e}"
+        );
+        assert_eq!(t.state()["share"]["on"], false);
+        for bad in [-1, 65536] {
+            assert_eq!(t.api("POST", "/api/share", json!({"port": bad})).0, 400);
+        }
+        // Changed while sharing: the old port is closed.
+        set(json!({"on": true}));
+        let s = set(json!({"port": mine}));
+        assert_eq!((&s["urls"][0], &s["port"]), (&url(mine), &json!(mine)));
+        assert!(share_get(&s, "/", "").0.starts_with("HTTP/1.1 303"));
+        assert!(TcpStream::connect(("127.0.0.1", next)).is_err());
+        // A refused change changes nothing.
+        assert_eq!(t.api("POST", "/api/share", json!({"port": taken})).0, 400);
+        assert_eq!(t.state()["share"]["urls"][0], url(mine));
+        assert_eq!(set(json!({"port": 0}))["urls"][0], url(next));
     }
 
     /// GET from the share page, with its key; (head, body).

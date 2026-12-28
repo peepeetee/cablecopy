@@ -1,5 +1,8 @@
 {
   "ui": {
+    "Port:": "連接埠：",
+    "automatic": "自動",
+    "The Windows firewall may block port {0}. If the address does not open, run this once in PowerShell: {1}": "Windows 防火牆可能會封鎖連接埠 {0}。如果網址無法開啟，請在 PowerShell 中執行一次：{1}",
     "All shares": "所有分享",
     "shared files": "分享的檔案",
     "{0} · cablecopy on {1}": "{0} · {1} 上的 cablecopy",
@@ -264,6 +267,11 @@
     "The same by name, on any of them": "以名稱開啟相同頁面，任何一台都可以"
   },
   "msg": {
+    "port {0} is in use on {1}. Choose another port, or none: cablecopy then finds a free one": "{1} 的連接埠 {0} 已被使用。請選擇其他連接埠，或留空讓 cablecopy 自動尋找可用的連接埠",
+    "the system does not allow port {0} on {1}. Choose another port, or none: cablecopy then finds a free one": "系統不允許在 {1} 使用連接埠 {0}。請選擇其他連接埠，或留空讓 cablecopy 自動尋找可用的連接埠",
+    "none of the ports {0} to {1} is free. Choose another port": "連接埠 {0} 到 {1} 都無法使用。請選擇其他連接埠",
+    "the port must be a number from 1 to 65535": "連接埠必須是 1 到 65535 之間的數字",
+    "TCP {0} is not allowed for cablecopy: when port {1} is in use, the share page may not open on the next free one; run `cablecopy setup` again to allow them": "cablecopy 未獲准使用 TCP {0}：連接埠 {1} 已被使用時，分享頁面改用下一個可用的連接埠後可能無法開啟；請再執行一次 `cablecopy setup` 以允許這些連接埠",
     "Enter key · cablecopy on {0}": "輸入存取碼 · {0} 上的 cablecopy",
     "Files on {0}": "{0} 上的檔案",
     "To open this page, type the access key shown {0}.": "要開啟此頁面，請輸入{0}顯示的存取碼。",
@@ -349,7 +357,8 @@
     "receiving into {0} (unpaired senders accepted)": "接收到 {0}（接受未配對的傳送端）",
     "receiving into {0} (paired senders only)": "接收到 {0}（僅限已配對的傳送端）",
     "stopped receiving": "已停止接收",
-    "sharing via browser": "正在透過瀏覽器分享",
+    "sharing via browser on port {0}": "正在透過瀏覽器分享，使用連接埠 {0}",
+    "sharing on port {0} now": "現在改用連接埠 {0} 分享",
     "stopped sharing via browser": "已停止透過瀏覽器分享",
     "pairing code shown; waiting up to 10 minutes": "已顯示配對碼；最多等待 10 分鐘",
     "browser at {0} entered the key": "位於 {0} 的瀏覽器已輸入存取碼",

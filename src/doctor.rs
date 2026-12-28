@@ -880,6 +880,7 @@ fn firewall(c: &mut Checker, port: u16) {
             ("TCP", port),
             ("UDP", discovery::PORT),
             ("TCP", cablecopy::web::WEB_PORT),
+            ("TCP", *cablecopy::web::WEB_PORTS.end()),
             ("TCP", cablecopy::web::SHORT_PORT),
         ] {
             let pick = |allow: bool| -> Vec<String> {
@@ -909,6 +910,11 @@ fn firewall(c: &mut Checker, port: u16) {
                     "TCP {p} is not allowed for cablecopy, so share page addresses end in :{}; run `cablecopy setup` once for shorter ones",
                     cablecopy::web::WEB_PORT
                 ));
+            } else if on > 0 && p == *cablecopy::web::WEB_PORTS.end() {
+                c.info(format!(
+                    "TCP {p} is not allowed for cablecopy: when port {} is in use, the share page may not open on the next free one; run `cablecopy setup` again to allow them",
+                    cablecopy::web::WEB_PORT
+                ));
             } else if on > 0 {
                 c.hmm(format!(
                     "no firewall rule allows inbound {proto_name} {p} for cablecopy (the USB4 link is usually classed as a Public network)"
@@ -920,7 +926,7 @@ fn firewall(c: &mut Checker, port: u16) {
         c.info(format!(
             "check that TCP {port}, UDP {} and TCP {} (cablecopy web) are allowed inbound",
             discovery::PORT,
-            cablecopy::web::WEB_PORT
+            crate::setup::web_ports()
         ));
     }
 }

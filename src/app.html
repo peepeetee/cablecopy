@@ -177,6 +177,7 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
       <div class="row" style="margin-top:12px">
         <label class="row" style="gap:6px"><input type="checkbox" id="sup"> Accept uploads</label>
         <label class="row" style="gap:6px"><input type="checkbox" id="swk"> Ask for a key</label>
+        <label class="row" style="gap:6px">Port: <input type="text" id="sport" placeholder="automatic" inputmode="numeric" maxlength="5" style="width:92px"></label>
         <span class="grow"></span>
         <label class="row" style="gap:6px">If an upload is already here:
           <select id="sonex"><option value="rename">keep both (rename)</option><option value="skip">skip identical files</option><option value="overwrite">overwrite</option></select></label>
@@ -188,6 +189,7 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
     <div class="card hide" id="sinfo">
       <div class="sub" id="swhere"></div>
       <div id="surls"></div>
+      <div class="sub hide" id="sfw" style="margin-top:10px"></div>
       <div id="skeyrow" style="margin-top:10px"><span class="sub">Then type this key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
       <div class="sub" id="sqrof" style="margin-top:10px"></div>
       <div id="sqr" style="margin-top:4px;width:132px;height:132px;background:#fff;border-radius:6px" title="The address as a QR code"></div>
@@ -350,6 +352,7 @@ var h=its.map(function(i){return'<li><span>'+esc(i.name)+(i.dropped?' <span clas
 if(h!==renderShare.items){renderShare.items=h;$('sitems').innerHTML=h;$('sitems').querySelectorAll('.x').forEach(function(b){b.onclick=function(){share({remove:+b.dataset.i})}})}
 $('snone').textContent=its.length?'':L('Nothing chosen: the folder {0} is shared.',s.dir||'');
 $('sup').checked=!!s.uploads;$('swk').checked=!!s.with_key;if(document.activeElement!==$('sonex'))$('sonex').value=s.on_exist||'rename';
+if(renderShare.port!==s.port){renderShare.port=s.port;$('sport').value=s.port||''}
 $('sonex').disabled=!s.uploads;$('sdirrow').classList.toggle('hide',!s.uploads);$('sdir').textContent=s.dir||'';
 var act=s.active||[],rec=s.recent||[];$('sxfers').classList.toggle('hide',!s.on||!(act.length+rec.length));
 if(!s.on){speeds={};return}
@@ -358,6 +361,7 @@ $('swhere').textContent=many?L('Each computer has its own address to open:'):ls.
 h=ls.map(function(l){return many?'<div class="link"><div class="grow"><div class="d">'+esc(l.label?port(l.label):L('Other link'))+'</div><div class="url">'+esc(l.url)+'</div></div><button class="small" data-u="'+esc(l.url)+'"'+(l.url===qrOf?' disabled':'')+'>'+L('QR code')+'</button></div>':'<div class="url">'+esc(l.url)+'</div>'}).join('')||'<div class="sub">'+L('No cable address yet; it appears here when the link comes up.')+'</div>';
 if(s.name_url)h+=many?'<div class="link"><div class="grow"><div class="d">'+L('The same by name, on any of them')+'</div><div class="url">'+esc(s.name_url)+'</div></div></div>':'<div class="url">'+esc(s.name_url)+'</div>';
 if(h!==renderShare.links){renderShare.links=h;$('surls').innerHTML=h;$('surls').querySelectorAll('button').forEach(function(b){b.onclick=function(){qrOf=b.dataset.u;renderShare()}})}
+$('sfw').textContent=s.setup?L('The Windows firewall may block port {0}. If the address does not open, run this once in PowerShell: {1}',s.using,s.setup):'';$('sfw').classList.toggle('hide',!s.setup);
 var q=(ls.filter(function(l){return l.url===qrOf})[0]||{}).qr;
 $('sqrof').textContent=many&&q?L('QR code of {0}',qrOf):'';
 $('skey').textContent=s.key||'';$('skeyrow').classList.toggle('hide',!s.key);if(q!==renderShare.qr){renderShare.qr=q;$('sqr').innerHTML=q||''}$('sqr').classList.toggle('hide',!q);
@@ -368,7 +372,9 @@ var dt=now-o[0][0],bps=dt>200?(x.done-o[0][1])*8000/dt:0,pct=x.total?100*x.done/
 return'<div class="job"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+esc(x.upload?L('from {0}',x.peer):L('to {0}',x.peer))+'</span></div><div class="bar"><div class="fill" style="width:'+pct.toFixed(1)+'%"></div></div><div class="sub">'+L('{0} of {1}',hb(x.done),hb(x.total))+(bps?' · '+(bps/1e9).toFixed(2)+' Gb/s':'')+'</div></div>'}).join('')+
 rec.map(function(x){return'<div class="job '+(x.error?'failed':'done')+'"><div class="row"><b class="grow">'+(x.upload?'↑ ':'↓ ')+esc(x.name)+'</b><span class="sub">'+esc(x.upload?L('from {0}',x.peer):L('to {0}',x.peer))+'</span></div><div class="sub'+(x.error?' err':'')+'">'+esc(x.error?L('stopped after {0}: {1}',hb(x.bytes),LM(x.error)):L('{0} in {1} s · {2} Gb/s average',hb(x.bytes),x.secs.toFixed(2),(x.secs>0?x.bytes*8/x.secs/1e9:0).toFixed(2)))+'</div></div>'}).join('');speeds=keep}
 function share(q){$('serr').textContent='';return api('POST','/api/share',q).catch(function(e){$('serr').textContent=e.message}).then(refresh)}
-$('son').onclick=function(){share({on:true})};
+function sport(){var v=$('sport').value.trim();return v===''?0:/^\d+$/.test(v)?+v:-1}
+$('son').onclick=function(){share({on:true,port:sport()})};
+$('sport').onchange=function(){share({port:sport()})};
 $('soff').onclick=function(){share({on:false})};
 $('sup').onchange=function(){share({uploads:$('sup').checked})};
 $('swk').onchange=function(){share({with_key:$('swk').checked})};

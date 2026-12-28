@@ -4,6 +4,7 @@
 
 use crate::{default_dir, logln, start_listeners};
 use anyhow::{bail, Context, Result};
+use cablecopy::connect;
 use cablecopy::neighbors::{self, Cable, Neighbors};
 use cablecopy::netif::{self, Iface};
 use cablecopy::util::{gbps, hostname, human_bytes};
@@ -104,9 +105,29 @@ fn tell_names(names: Arc<Neighbors>, mut told: Vec<Cable>) {
     });
 }
 
+/// The port to share on: the one asked for, or the first free one.
+fn choose_port(asked: Option<u16>, any: bool, bind: Option<&str>) -> Result<u16> {
+    let ports: Vec<u16> = asked.map_or_else(|| web::WEB_PORTS.collect(), |p| vec![p]);
+    let port = connect::free_port(&ports, |p| match bind {
+        _ if any => vec![(SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, p)), 0)],
+        Some(b) => netif::resolve(&netif::with_port(b, p))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a, 0))
+            .collect(),
+        None => netif::listen_addrs(&netif::candidates().unwrap_or_default(), p),
+    })
+    .map_err(anyhow::Error::msg)?;
+    if port != ports[0] {
+        logln(format!("port {} is in use; using {port}", ports[0]));
+    }
+    Ok(port)
+}
+
 pub struct WebArgs {
     pub paths: Vec<PathBuf>,
-    pub port: u16,
+    /// None: the first free one of [`web::WEB_PORTS`].
+    pub port: Option<u16>,
     pub upload_dir: Option<PathBuf>,
     pub no_upload: bool,
     pub on_exist: cablecopy::server::OnExist,
@@ -120,7 +141,7 @@ pub struct WebArgs {
 pub fn cmd_web(a: WebArgs) -> Result<()> {
     let WebArgs {
         paths,
-        port,
+        port: asked,
         upload_dir,
         no_upload,
         on_exist,
@@ -212,10 +233,11 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
             }),
         )
     };
+    let port = choose_port(asked, any, bind.as_deref())?;
     listen(port)?;
     // Port 80 as well, so there is no port to type. It may be taken or need
     // root; the addresses then keep their port.
-    if port == web::WEB_PORT
+    if asked.is_none_or(|p| p == web::WEB_PORT)
         && !any
         && bind.is_none()
         && (with_dhcp || crate::setup::short_port_allowed())
@@ -311,6 +333,14 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         if !short.is_empty() {
             println!();
             println!("  If it does not load, add :{port} to the end of the address.");
+        }
+        // --dhcp has its own rule while it runs.
+        if !with_dhcp && !shown_addrs.iter().all(|a| port_at(a) == web::SHORT_PORT) {
+            if let Some(cmd) = crate::setup::port_needs_setup(port) {
+                println!();
+                println!("  The Windows firewall may block port {port}. If the address does not open, run this");
+                println!("  once in PowerShell:  {cmd}");
+            }
         }
         if with_dhcp && !shown_addrs.iter().any(netif::is_link_local4) {
             println!();

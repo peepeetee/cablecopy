@@ -236,6 +236,44 @@ pub fn listen(addr: SocketAddr, ifindex: u32) -> io::Result<Vec<TcpListener>> {
     Ok(vec![TcpListener::bind(addr)?])
 }
 
+/// The first of `ports` that can be listened on at all of our addresses,
+/// which `addrs` lists for a port. The caller listens on it next; nothing
+/// keeps the port until then.
+pub fn free_port(
+    ports: &[u16],
+    addrs: impl Fn(u16) -> Vec<(SocketAddr, u32)>,
+) -> Result<u16, String> {
+    let mut why = String::new();
+    for &port in ports {
+        let taken = addrs(port).into_iter().find_map(|(a, i)| {
+            let e = listen(a, i).err()?;
+            // Anything else is about the address, not the port. Windows
+            // refuses the ports it keeps for itself (Hyper-V has some).
+            match e.kind() {
+                io::ErrorKind::AddrInUse => Some(format!(
+                    "port {port} is in use on {}. Choose another port, or none: cablecopy then finds a free one",
+                    netif::host_string(&a)
+                )),
+                io::ErrorKind::PermissionDenied => Some(format!(
+                    "the system does not allow port {port} on {}. Choose another port, or none: cablecopy then finds a free one",
+                    netif::host_string(&a)
+                )),
+                _ => None,
+            }
+        });
+        match taken {
+            None => return Ok(port),
+            Some(w) => why = w,
+        }
+    }
+    Err(match ports {
+        [first, .., last] => {
+            format!("none of the ports {first} to {last} is free. Choose another port")
+        }
+        _ => why,
+    })
+}
+
 /// Waits between attempts when the system is out of network buffers.
 const BUFFER_WAITS_MS: [u64; 5] = [50, 100, 200, 400, 800];
 

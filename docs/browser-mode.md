@@ -151,6 +151,12 @@ width:
   setup` run once (it adds a firewall rule for this program), macOS and Linux
   keep it for root, and another web server may have it. The printed address
   then ends in `:46704`.
+- **Port.** When 46704 is in use, the next free port up to 46713 is taken,
+  and the printed address has it. `--port PORT`, or "Port" in the app, uses
+  that port only, and stops with a message if it is taken; port 80 is then
+  not used (unless PORT is 46704). Browsers refuse to open some ports, such as 6000 and 10080. On
+  Windows the firewall must allow the port: run `cablecopy setup` once with
+  this version.
 - **Key.** None on a direct cable: the page opens for whoever is at the other
   end. That holds only while every address on the port is link-local and the
   browser's is too; a Thunderbolt or Ethernet port on a home or office
@@ -204,8 +210,8 @@ width:
 
   When `cablecopy web` runs on Windows it runs the same check and prints the fix
   for that machine.
-- Windows serving: `cablecopy setup` adds the inbound rules for TCP 46704
-  and 80 (link-local peers only; 80 only for the cablecopy.exe that ran setup); `doctor` checks it.
+- Windows serving: `cablecopy setup` adds the inbound rules for TCP 46704-46713
+  and 80 (link-local peers only; 80, and any port you choose, only for the cablecopy.exe that ran setup); `doctor` checks it.
 
 The page is in Chinese when the browser prefers Chinese (any `zh`
 locale), else in English.

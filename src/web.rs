@@ -27,6 +27,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Default TCP port for `cablecopy web`.
 pub const WEB_PORT: u16 = 46704;
+/// Tried in turn when no port is asked for.
+pub const WEB_PORTS: std::ops::RangeInclusive<u16> = WEB_PORT..=46713;
 /// Also tried by `cablecopy web`, so the address needs no port.
 pub const SHORT_PORT: u16 = 80;
 /// Digits in a generated access key: short enough to type from another
@@ -204,7 +206,6 @@ pub struct WebServer {
     live: RwLock<Arc<Live>>,
     key: String,
     token: String,
-    cookie: String,
     apps: Vec<(String, PathBuf)>,
     from_app: bool,
     log: Logger,
@@ -899,7 +900,6 @@ impl WebServer {
             live: RwLock::new(Arc::new(live)),
             key: cfg.key,
             token,
-            cookie: "cablecopy_session".into(),
             apps: cfg.apps.clone(),
             from_app: cfg.from_app,
             log: cfg.log,
@@ -1053,7 +1053,7 @@ impl WebServer {
     }
 
     fn authed(&self, req: &Req) -> bool {
-        req.cookie(&self.cookie)
+        req.cookie(&session_cookie(req))
             .is_some_and(|c| key_matches(c, &self.token))
     }
 
@@ -1099,7 +1099,8 @@ impl WebServer {
                     self.log(format!("browser at {peer} entered the key"));
                     ctx.set_cookie = Some(format!(
                         "{}={}; Path=/; HttpOnly; SameSite=Strict",
-                        self.cookie, self.token
+                        session_cookie(req),
+                        self.token
                     ));
                     if page && req.method == "GET" {
                         // Drop ?k= from the address bar and history.
@@ -2370,6 +2371,20 @@ fn local_host(host: &str) -> bool {
     let name = name.strip_suffix('.').unwrap_or(name);
     name.strip_suffix(".local")
         .is_some_and(|n| !n.is_empty() && !n.contains('.'))
+}
+
+/// The name of the session cookie. Browsers keep one set of cookies for all
+/// ports of a host, and two share pages may run there: the port is in the
+/// name, unless it is a usual one.
+fn session_cookie(req: &Req) -> String {
+    let port = req
+        .header("host")
+        .and_then(|h| h.trim().rsplit_once(':'))
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    match port {
+        Some(p) if p != WEB_PORT && p != SHORT_PORT => format!("cablecopy_session_{p}"),
+        _ => "cablecopy_session".into(),
+    }
 }
 
 /// A PUT or POST from this page, not from another site: no cross-site

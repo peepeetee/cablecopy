@@ -17,7 +17,6 @@ use cablecopy::neighbors::Neighbors;
 use cablecopy::netif::{self, Iface, Kind};
 use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION, LONG_VERSION};
 use cablecopy::util::{gbps, hostname, human_bytes, parse_size, random_bytes};
-use cablecopy::web::WEB_PORT;
 use cablecopy::{proto, DEFAULT_PORT};
 use clap::{Parser, Subcommand};
 use std::collections::HashSet;
@@ -125,8 +124,10 @@ enum Cmd {
     Web {
         /// Files and folders to offer [default: the upload folder]
         paths: Vec<PathBuf>,
-        #[arg(long, default_value_t = WEB_PORT)]
-        port: u16,
+        /// Use this port only [default: 46704, or the next free one up to
+        /// 46713]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
         /// Where browser uploads go [default: ~/Downloads/cablecopy]
         #[arg(long)]
         upload_dir: Option<PathBuf>,
@@ -252,11 +253,6 @@ enum Cmd {
 /// UDP port used for discovery beacons.
 pub(crate) fn discovery_port(_tcp_port: u16) -> u16 {
     discovery::PORT
-}
-
-/// TCP port of `cablecopy web`.
-pub(crate) fn web_port() -> u16 {
-    WEB_PORT
 }
 
 fn main() {

@@ -1031,6 +1031,7 @@ impl WebServer {
     /// Serve one connection (requests until it closes).
     pub fn handle_conn(self: Arc<Self>, s: TcpStream) {
         crate::connect::keep_from_children(&s);
+        let _end = crate::connect::SayEnd::of(&s);
         let peer = s
             .peer_addr()
             .map(|a| a.ip().to_string())

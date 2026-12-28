@@ -1687,6 +1687,7 @@ impl App {
 
     fn handle(self: Arc<Self>, s: TcpStream) {
         connect::keep_from_children(&s);
+        let _end = connect::SayEnd::of(&s);
         let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
         let Ok(mut w) = s.try_clone() else { return };
         let mut r = BufReader::new(s);

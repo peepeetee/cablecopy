@@ -861,6 +861,7 @@ impl Server {
 
     /// Serve one connection.
     pub fn handle_conn(self: Arc<Self>, mut c: TcpStream) {
+        crate::connect::keep_from_children(&c);
         let peer = c.peer_addr().map(|a| a.to_string()).unwrap_or_default();
         tune_stream(&c);
         let _ = c.set_read_timeout(Some(Duration::from_secs(15)));

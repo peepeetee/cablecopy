@@ -764,10 +764,16 @@ fn resume_after_cut() {
     o.chunk_size = 1 << 20;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     wait_for_sidecars(&srv);
-    assert!(
-        !srv.dir().join("tree").exists(),
-        "partial tree in the destination"
-    );
+    // The receiver removes the folder it claimed right after it has saved
+    // the sidecars.
+    let t0 = std::time::Instant::now();
+    while srv.dir().join("tree").exists() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "partial tree in the destination"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
 
     // Damage one chunk that the receiver recorded as written.
     let (side, sc) = sidecar_with_chunks(&srv).unwrap();

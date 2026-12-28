@@ -189,6 +189,9 @@ pub struct Node {
     /// Files and bytes in this folder and below (of a file: itself).
     pub files: u64,
     pub bytes: u64,
+    /// Seconds since 1970; of a folder (a page is not told): of the newest
+    /// file in it, 0 if there is none.
+    pub mtime: u64,
 }
 
 impl Node {
@@ -396,6 +399,7 @@ impl Hub {
             nodes.push(Node {
                 files: u64::from(!entry.dir),
                 bytes: entry.size,
+                mtime: (entry.mtime / 1_000_000_000).max(0) as u64,
                 entry,
                 client,
                 kids: vec![],
@@ -405,7 +409,8 @@ impl Hub {
         for i in (0..nodes.len()).rev() {
             for k in 0..nodes[i].kids.len() {
                 let k = nodes[i].kids[k];
-                let (f, b) = (nodes[k].files, nodes[k].bytes);
+                let (f, b, t) = (nodes[k].files, nodes[k].bytes, nodes[k].mtime);
+                nodes[i].mtime = nodes[i].mtime.max(t);
                 nodes[i].files += f;
                 nodes[i].bytes = nodes[i].bytes.saturating_add(b);
             }
@@ -612,6 +617,7 @@ mod tests {
         assert_eq!(ps, ["d", "d/empty", "d/s", "d/s/x", "d/y", "top"]);
         let d = &t.nodes[t.find("d").unwrap()];
         assert_eq!((d.files, d.bytes, d.kids.len()), (2, 12, 3));
+        assert_eq!(d.mtime, 1_700_000_000);
         assert_eq!(t.tops().count(), 2);
         assert_eq!(t.nodes[3].entry.mtime, 1_700_000_000_000_000_000);
         assert!(hub.take(id).is_err(), "used twice");

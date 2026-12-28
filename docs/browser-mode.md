@@ -129,3 +129,10 @@ width:
   for that machine.
 - Windows serving: `cablecopy setup` adds the inbound rules for TCP 46704
   and 80 (link-local peers only; 80 only for the cablecopy.exe that ran setup); `doctor` checks it.
+
+## What needs cablecopy on both computers
+
+A browser cannot encrypt or pair here (the page is plain HTTP), find the other
+computer by itself, check a download against the original, or save a folder
+other than as one .zip. Unpacking that .zip needs as much space again, so for
+folders of hundreds of gigabytes use `cablecopy send` or the app's Send tab.

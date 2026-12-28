@@ -6,6 +6,13 @@ opens a window in your default browser, served only to this computer
 
 ![cablecopy app: a paired Windows PC on the cable, an 8 GiB encrypted send in progress](app.png)
 
+- **Share via browser** (the first tab): starts [browser mode](browser-mode.md)
+  for a computer without cablecopy and shows the address to type there, and the
+  key where one is asked (IPv4 addresses and the mDNS name; browsers cannot open
+  IPv6 link-local addresses). Choose or drop the files and folders to share; with
+  none chosen it shares the receive folder. The list, uploads on or off, the key
+  and what to do with an upload that is already here can be changed while
+  sharing. Dropped items are shared while the window is open.
 - **Machines on the cable**: every cablecopy receiver discovery finds, with its
   OS, addresses, MTU (and a warning when it does not match), key, and
   whether it is paired with this machine. "Other address" sends anywhere.
@@ -15,18 +22,16 @@ opens a window in your default browser, served only to this computer
   (osascript on macOS, Windows Forms through PowerShell on Windows, zenity or
   kdialog on Linux), so files go straight from disk. One dialog is open at a
   time; it closes by itself after 5 minutes, or when the page is closed or
-  reloaded. Dropping files on the
-  page works too: the browser cannot give the app their paths, so they are
-  first copied into a staging folder (in the temp folder, removed after the
-  send). Progress, speed and the result of each send, an encrypt switch, and
-  what to do when the item is already there.
+  reloaded. Dropping files on the page works too, without a copy: a browser
+  does not tell the app where they are, so the page reads them and passes them
+  on while they are sent. Keep the window open until the send is done. If it is
+  closed, drop the same files again: parts of large files that already arrived
+  are not sent twice. Progress, speed and the result of each send, an encrypt
+  switch, and what to do when the item is already there.
 - **Receive**: a switch that runs the receiver inside the app (the same as
   `cablecopy serve`, on port 46702, so stop a running `serve` first), the
   folder, whether unpaired machines may send, and the recent transfers.
 - **Doctor**: runs `cablecopy doctor` and shows the checks.
-- **Share via browser**: starts [browser mode](browser-mode.md) for a computer without
-  cablecopy and shows the address to type there, and the key where one is asked (IPv4 addresses
-  and the mDNS name; browsers cannot open IPv6 link-local addresses).
 
 `cablecopy app --receive` starts receiving at once; `--no-browser` only prints
 the address; `--dir` sets the receive folder.

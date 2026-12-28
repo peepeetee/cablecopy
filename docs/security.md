@@ -40,7 +40,7 @@ up.
 API call needs the random token from the address the app opened (kept in
 the `#t=` part, which browsers do not send to servers or in `Referer`), and
 requests whose `Host` or `Origin` is not 127.0.0.1/localhost on its port
-are refused (DNS rebinding). Any program running as you on the same
+are refused (DNS rebinding). The page may read files dropped on it, and only those, until it is closed. Any program running as you on the same
 computer could still talk to it, as it could run cablecopy itself.
 
 `cablecopy web` is separate: plain HTTP, meant for the direct cable only.

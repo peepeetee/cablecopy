@@ -739,7 +739,7 @@ fn dropped_item(t: &DropTree, i: usize, name: String) -> Item {
         name,
         dir: n.entry.dir,
         size: n.bytes,
-        mtime: (n.entry.mtime / 1_000_000_000).max(0) as u64,
+        mtime: n.mtime,
         files: n.files,
         partial: false,
     }
@@ -799,12 +799,11 @@ fn node_zip_entries(node: &Node, prefix: &str, out: &mut Vec<ZipEntry>) -> io::R
         Node::Dropped(t, i) => (t, *i),
     };
     let n = &t.nodes[i];
-    let mtime = (n.entry.mtime / 1_000_000_000).max(0) as u64;
     out.push(ZipEntry {
         name: format!("{prefix}{}", if n.entry.dir { "/" } else { "" }),
         src: (!n.entry.dir).then(|| FileSource::Dropped(t.clone(), i)),
         size: n.entry.size,
-        mtime,
+        mtime: n.mtime,
     });
     for &k in &n.kids {
         let name = t.nodes[k].name();

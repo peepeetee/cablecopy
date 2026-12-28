@@ -53,6 +53,7 @@ var fmtTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-d
 var fmtDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 var fmtDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 function when(secs) {
+  if (!secs) return '–';
   var d = new Date(secs * 1000), now = new Date(), diff = (now - d) / 1000;
   if (diff < 45 && diff > -60) return 'just now';
   if (diff < 3600 && diff > 0) return Math.round(diff / 60) + ' min ago';

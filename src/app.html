@@ -261,26 +261,31 @@ dropzone($('drop'),function(o){dropped.push(o);renderSend()});
 function register(o){return api('POST','/api/drop',{page:PAGE,dirs:o.dirs,files:o.files.map(function(x){return{path:x.rel,size:x.file.size,mtime:Math.max(0,x.file.lastModified||0)}})}).then(function(j){
 held[j.drop]=o.files;epoch++;if(!readers)reader(true);return j.drop})}
 // One reader waits for work; others help while there is some.
-function reader(first){readers++;var e0=epoch;
-function call(m,path,body){return fetch(path,{method:m,headers:{'X-Token':T},body:body}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})}
-function wait(){e0=epoch;return call('GET','/api/drop/next?page='+PAGE+(first?'&idle=1':'')).then(step)}
-function step(j){
-if(j.end){if(first&&e0!==epoch)return wait();return}
-if(!j.id)return first?wait():undefined;
-if(readers<MAXR)reader(false);
-return send(j,0).then(step)}
-function send(j,n){var fs=held[j.drop]||[],body;e0=epoch;
-try{body=new Blob(j.pieces.map(function(p){return fs[p[0]].file.slice(p[1],p[1]+p[2])}))}catch(e){return fail(j,'the file is no longer held by the page')}
-return call('PUT','/api/drop/data?page='+PAGE+'&id='+j.id,body).catch(function(){
-return blame(j,fs).then(function(why){if(why||n>=3)return fail(j,why||'the browser could not pass the file on');
-return new Promise(function(r){setTimeout(r,300)}).then(function(){return send(j,n+1)})})})}
-// Which file cannot be read (moved, changed, no permission)?
-function blame(j,fs){return j.pieces.reduce(function(pr,p){return pr.then(function(why){if(why)return why;var x=fs[p[0]];
-return x.file.slice(p[1],p[1]+Math.min(p[2],4096)).arrayBuffer().then(function(){return''},function(){return x.rel+' cannot be read; was it changed, moved or deleted?'})})},Promise.resolve(''))}
-function fail(j,why){return api('POST','/api/drop/fail',{page:PAGE,id:j.id,error:why}).then(function(){return{}})}
-(function run(){wait().then(function(){readers--},function(){
+async function reader(first){readers++;
+async function call(m,path,body){var r=await fetch(path,{method:m,headers:{'X-Token':T},body:body});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+var j={};
+for(;;){var e0=epoch;
+try{
+if(j.id){if(readers<MAXR)reader(false);j=await give(j,call)}
+else j=await call('GET','/api/drop/next?page='+PAGE+(first?'&idle=1':''));
+if(j.end&&e0!==epoch)j={};
+if(j.end||(!j.id&&!first))break;
+}catch(e){
 // The app stopped, or a hiccup: only the first one keeps trying.
-if(!first||failing>20){readers--;return}setTimeout(run,1000)})})()}
+if(!first||failing>20)break;
+j={};await new Promise(function(r){setTimeout(r,1000)})}}
+readers--}
+// Hand over the bytes asked for; resolves to the next request.
+async function give(j,call){var fs=held[j.drop]||[],why='';
+for(var n=0;n<4&&!why;n++){
+if(n)await new Promise(function(r){setTimeout(r,300)});
+try{return await call('PUT','/api/drop/data?page='+PAGE+'&id='+j.id,new Blob(j.pieces.map(function(p){return fs[p[0]].file.slice(p[1],p[1]+p[2])})))}
+catch(e){why=await blame(j,fs)}}
+await api('POST','/api/drop/fail',{page:PAGE,id:j.id,error:why||'the browser could not pass the file on'});return{}}
+// Which file cannot be read (moved, changed, no permission)?
+async function blame(j,fs){for(var i=0;i<j.pieces.length;i++){var p=j.pieces[i],x=fs[p[0]];if(!x)return'the page no longer has the file';
+try{await x.file.slice(p[1],p[1]+Math.min(p[2],4096)).arrayBuffer()}catch(e){return x.rel+' cannot be read; was it changed, moved or deleted?'}}
+return''}
 // Let go of files that nothing uses any more.
 function release(used,before){Object.keys(held).forEach(function(d){if(+d<=before&&used.indexOf(+d)<0)delete held[d]})}
 function newest(){return Math.max.apply(null,[0].concat(Object.keys(held).map(Number)))}

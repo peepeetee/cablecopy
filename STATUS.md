@@ -12,7 +12,7 @@ setup included) unless noted.
 |---|---|---|
 | PC → Mac | `bench` plain / `--encrypt` | 24.2–25.1 / 26.5 Gb/s |
 | PC → Mac | `send` 8 GiB plain / `--encrypt` | 21.8–22.5 / 23.4–24.1 Gb/s |
-| PC → Mac | `cablecopy app` on Windows, 8 GiB by path / dropped (staged) | 18.6 / 21.8 Gb/s |
+| PC → Mac | `cablecopy app` on Windows, 8 GiB by path / dropped (v0.4.0, from a staging folder) | 18.6 / 21.8 Gb/s |
 | PC → Mac | 2,000 small files (245 MiB) | data 0.16–0.20 s, finished in 0.08–0.09 s |
 | PC → Mac | resume after a cut, 8 GiB | 2.73 GiB reused, 5.27 GiB sent, sha256 match |
 | Mac → PC | `bench --reverse`, plain and encrypted | 10.18 Gb/s (Windows receive cap) |
@@ -118,7 +118,7 @@ this version, the Intel Mac and Linux builds.
   127.0.0.1 (random port and token). Peers from discovery (OS, addresses,
   MTU, key, paired or not), pairing (show or enter a code), send with
   native file dialogs (osascript / WinForms / zenity or kdialog) or drag and
-  drop into a staging folder, progress, speed, encrypt, on-exist; receive
+  drop (read through the page, no copy), progress, speed, encrypt, on-exist; receive
   in-process with recent transfers; the doctor checks; Share via browser
   (web mode, URL and key). `cablecopy` with no command opens it. Tried on the
   Mac against the PC over the cable (small2000 1.41 s, 8 GiB encrypted
@@ -214,6 +214,8 @@ them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
   `name.cablecopy-part-*` temp files of small files in the destination folders.
 - The app's receive switch uses port 46702 like `serve`: only one of them can
   receive at a time.
+- Dropped files are read through the page (after v0.4.0): tried on Linux with
+  Chrome (2 GiB sent, 5 GiB shared, sha256 match), not yet on the cable pair.
 - The app closes an open file dialog when the page's connection closes
   (tab closed or reloaded); a page that stays open but is forgotten keeps
   the dialog until the 5-minute timeout.

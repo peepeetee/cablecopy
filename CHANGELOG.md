@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## v0.7.1
 
 - Share page: files with `:` or `\` in the name, or a line break as in the `Icon` files macOS makes, can be downloaded one by one and as a selection. Before, the page listed them but answered "not found", and the PowerShell command stopped there.
 - Share page: a .zip or the PowerShell command on Windows replaces what Windows does not allow in a name (`a:b.txt` becomes `a_b.txt`). Before, one such name could make Windows unpack nothing at all from the .zip.
@@ -8,6 +8,7 @@
 - Files unpacked from a .zip have the right time in programs that read only the zip format's own time, such as `Expand-Archive`. It was off by the time zone.
 - Share page on phones: a long upload folder no longer makes the page scroll sideways, and the header has its space above and below again in narrow windows.
 - On a Mac with a recent macOS (seen on 27.3), `interfaces`, `doctor` and the app list a paired computer on the cable again. macOS hides it from cablecopy in the system's list of computers, so cablecopy now asks for paired computers by name. An unpaired computer that answers no question may still be missing.
+- No protocol change: v0.7.1 works with v0.7.0, v0.6.x and older machines, down to v0.2.x.
 
 ## v0.7.0
 

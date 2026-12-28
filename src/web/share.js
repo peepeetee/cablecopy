@@ -116,7 +116,6 @@ function copy(text, what) {
 
 /* ---------- paths ---------- */
 function pageUrl(path) {
-  if (ls.single && path.length === 1) return '/';
   return '/b' + (path.length ? '/' + enc(path) : '');
 }
 function itemUrl(kind, name) { return '/' + kind + '/' + enc(ls.path.concat([name])); }
@@ -147,10 +146,8 @@ function showLink(l) {
 /* ---------- breadcrumbs ---------- */
 function crumbs() {
   var nav = $('crumbs'); nav.textContent = '';
-  var parts = [];
-  if (!ls.single) parts.push({ name: 'All shares', path: [], home: true });
-  for (var i = 0; i < ls.path.length; i++) parts.push({ name: ls.path[i], path: ls.path.slice(0, i + 1), home: ls.single && i === 0 });
-  if (!parts.length) parts.push({ name: 'All shares', path: [], home: true });
+  var parts = [{ name: 'All shares', path: [], home: true }];
+  for (var i = 0; i < ls.path.length; i++) parts.push({ name: ls.path[i], path: ls.path.slice(0, i + 1), home: false });
   parts.forEach(function (p, i) {
     if (i) nav.appendChild(icon('right', 'sep'));
     var last = i === parts.length - 1;
@@ -347,7 +344,7 @@ $('rows').addEventListener('keydown', function (e) {
   if (e.key === 'ArrowDown' || e.key === 'j') go(tr.nextElementSibling);
   else if (e.key === 'ArrowUp' || e.key === 'k') { if (tr.previousElementSibling) go(tr.previousElementSibling); else { e.preventDefault(); q.focus(); } }
   else if (e.key === ' ' && e.target.type !== 'checkbox') { e.preventDefault(); var n = tr.getAttribute('data-name'); toggle(n, !sel.has(n)); }
-  else if (e.key === 'Backspace' && ls.path.length > (ls.single ? 1 : 0)) { e.preventDefault(); nav(ls.path.slice(0, -1), true); }
+  else if (e.key === 'Backspace' && ls.path.length) { e.preventDefault(); nav(ls.path.slice(0, -1), true); }
 });
 
 /* ---------- navigation and live updates ---------- */
@@ -387,12 +384,10 @@ window.addEventListener('popstate', function (e) {
 history.replaceState({ path: ls.path }, '', location.pathname);
 function poll() {
   if (document.hidden || document.querySelector('dialog[open]')) return;
-  var my = loading, home = !ls.path.length || (ls.single && ls.path.length === 1);
-  fetchLs(home ? [] : ls.path).then(function (j) {
+  var my = loading, home = !ls.path.length;
+  fetchLs(ls.path).then(function (j) {
     if (my !== loading) return;
-    // The other computer changed what it shares.
-    if (JSON.stringify(j.path) !== JSON.stringify(ls.path)) return nav([], false);
-    var other = j.single !== ls.single || JSON.stringify(j.upload) !== JSON.stringify(ls.upload);
+    var other = JSON.stringify(j.upload) !== JSON.stringify(ls.upload);
     var changed = JSON.stringify(j.items) !== JSON.stringify(ls.items);
     var linkChanged = JSON.stringify(j.link) !== JSON.stringify(ls.link);
     ls = j;

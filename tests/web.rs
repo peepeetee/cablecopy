@@ -212,7 +212,10 @@ fn listing_and_ranges() {
     let mut c = Conn::new(&f.addr);
     let cookie = login(&mut c, &f.key);
     let ck = [("Cookie", cookie.as_str())];
-    let page = String::from_utf8(c.req("GET", "/", &ck, b"").body).unwrap();
+    // The shared folder itself, then what is in it.
+    let top = String::from_utf8(c.req("GET", "/", &ck, b"").body).unwrap();
+    assert!(top.contains("/b/share\"") && !top.contains("big.bin"));
+    let page = String::from_utf8(c.req("GET", "/b/share", &ck, b"").body).unwrap();
     assert!(page.contains("big.bin") && page.contains("/b/share/sub"));
     assert!(page.contains("/z/share/sub"));
     assert!(!page.contains("cablecopy-part"), "partial files are hidden");
@@ -574,8 +577,10 @@ fn api_listing_of_subfolders() {
     let ck = [("Cookie", cookie.as_str())];
     assert_eq!(c.req("GET", "/api/ls", &[], b"").code, 401);
     let top = json(&c.req("GET", "/api/ls", &ck, b""));
+    assert_eq!(top["path"], serde_json::json!([]));
+    assert_eq!(names(&top), ["share"]);
+    let top = json(&c.req("GET", "/api/ls/share", &ck, b""));
     assert_eq!(top["path"], serde_json::json!(["share"]));
-    assert_eq!(top["single"], true);
     let n = names(&top);
     assert!(
         n.contains(&"big.bin".into()) && n.contains(&"sub".into()),
@@ -901,7 +906,7 @@ fn upload_into_the_folder_shown() {
     let mut c = Conn::new(&addr);
     let cookie = login(&mut c, "k7m2qp");
     let ck = [("Cookie", cookie.as_str())];
-    assert_eq!(json(&c.req("GET", "/api/ls", &ck, b""))["up"], "");
+    assert_eq!(json(&c.req("GET", "/api/ls/up", &ck, b""))["up"], "");
     assert_eq!(
         json(&c.req("GET", "/api/ls/up/sub/inner", &ck, b""))["up"],
         "sub/inner"

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Share page: a shared folder is listed itself, also when it is the only one. Before, the page opened straight into its contents.
 - The app no longer copies dropped files to a staging folder. They are read from where they are while they are sent. Keep the app window open until a send of dropped files is done; files picked with the buttons do not need it.
 - The app opens on "Share via browser". It shares the files and folders you choose or drop there, not only the receive folder, and the list can be changed while sharing.
 - "Share via browser" can turn uploads off, ask for a key, choose what happens to an upload that is already there, and shows transfers with their speed.

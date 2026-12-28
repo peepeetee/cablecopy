@@ -2221,7 +2221,7 @@ mod tests {
             let it = v["items"].as_array().unwrap();
             it.iter().map(|i| i["n"].as_str().unwrap().into()).collect()
         };
-        assert_eq!(names(&s), ["p.txt"]); // the one folder itself, not the receive folder
+        assert_eq!(names(&s), ["pics"]); // and not the receive folder
 
         // Dropped while it runs.
         let files = some_files();

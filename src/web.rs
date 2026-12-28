@@ -189,14 +189,6 @@ impl Live {
             Node::Dropped(t, _) => !t.gone(),
         })
     }
-
-    /// The one shared folder, if that is all there is.
-    fn single(&self) -> Option<&Root> {
-        match &self.roots[..] {
-            [r] if r.node.is_dir() => self.roots().next(),
-            _ => None,
-        }
-    }
 }
 
 pub struct WebServer {
@@ -1950,14 +1942,13 @@ impl WebServer {
         )
     }
 
-    /// The folder a listing shows: `None` is "/", which is the one shared
-    /// folder itself or the list of shares. Returns (path, items) or `None`
+    /// The folder a listing shows: `None` is "/", the list of shares. Returns (path, items) or `None`
     /// if it is not a folder we share.
     fn ls(&self, segs: Option<&[String]>) -> Option<(Vec<String>, Vec<Item>)> {
         let live = self.live();
         let segs: Vec<String> = match segs {
             Some(s) => s.to_vec(),
-            None => live.single().iter().map(|r| r.name.clone()).collect(),
+            None => vec![],
         };
         if segs.is_empty() {
             let mut budget = SIZE_BUDGET;
@@ -2015,7 +2006,6 @@ impl WebServer {
             "path": path,
             "up": up,
             "upload": upload,
-            "single": live.single().is_some(),
             "items": items,
             "link": self.link(ctx),
         })

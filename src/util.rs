@@ -287,6 +287,50 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     }
 }
 
+/// Seconds that local time here was ahead of UTC at `secs` (since the epoch).
+#[cfg(unix)]
+pub fn utc_offset(secs: u64) -> i64 {
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are to live values of the right type.
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff as i64
+}
+
+/// Seconds that local time here was ahead of UTC at `secs` (since the epoch).
+#[cfg(windows)]
+pub fn utc_offset(secs: u64) -> i64 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    };
+    // Windows counts 100 ns from 1601.
+    let ticks = (secs.min(1 << 40) + 11_644_473_600) * 10_000_000;
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut out = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    // SAFETY: the pointers are to live values; a null zone is the current one.
+    let ok = unsafe {
+        FileTimeToSystemTime(&ft, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+            && SystemTimeToFileTime(&local, &mut out) != 0
+    };
+    if !ok {
+        return 0;
+    }
+    let got = (u64::from(out.dwHighDateTime) << 32) | u64::from(out.dwLowDateTime);
+    (got as i64 - ticks as i64) / 10_000_000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +378,14 @@ mod tests {
         assert_eq!(human_bytes(10), "10 B");
         assert_eq!(human_bytes(1536), "1.50 KiB");
         assert_eq!(human_bytes(1 << 30), "1.00 GiB");
+    }
+
+    /// The offset is a real zone's, in summer and in winter.
+    #[test]
+    fn offset_from_utc() {
+        for secs in [0, 1_700_000_000, 1_720_000_000] {
+            let o = utc_offset(secs);
+            assert!(o.abs() <= 15 * 3600 && o % 900 == 0, "{o}");
+        }
     }
 }

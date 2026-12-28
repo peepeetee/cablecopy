@@ -9,6 +9,7 @@
 //! archives stay plain ZIP.
 
 use crate::dropped::DropTree;
+use crate::util::utc_offset;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -149,7 +150,7 @@ pub fn civil(days: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(m <= 2), m as u32, d as u32)
 }
 
-/// MS-DOS date and time (UTC; the format has no zone) for `secs`.
+/// MS-DOS date and time for `secs`, which are in the zone it should show.
 pub fn dos_time(secs: u64) -> (u16, u16) {
     let rem = secs % 86400;
     let (y, m, d) = civil((secs / 86400) as i64);
@@ -194,8 +195,15 @@ fn version_needed(zip64: bool) -> u16 {
     }
 }
 
+/// The format has no zone and unpackers take it as local time; many ignore the
+/// exact time in the extra field. The other computer is most likely in the
+/// same zone as this one.
+fn entry_time(e: &ZipEntry) -> (u16, u16) {
+    dos_time(e.mtime.saturating_add_signed(utc_offset(e.mtime)))
+}
+
 fn local_header(e: &ZipEntry, l: &Layout) -> Vec<u8> {
-    let (t, d) = dos_time(e.mtime);
+    let (t, d) = entry_time(e);
     let mut b = Buf(Vec::with_capacity(64 + e.name.len()));
     b.u32(SIG_LOCAL);
     b.u16(version_needed(l.zip64_local));
@@ -235,7 +243,7 @@ fn descriptor(crc: u32, size: u64, zip64: bool) -> Vec<u8> {
 }
 
 fn central_header(e: &ZipEntry, l: &Layout, crc: u32) -> Vec<u8> {
-    let (t, d) = dos_time(e.mtime);
+    let (t, d) = entry_time(e);
     let z = central_zip64_fields(e, l.offset);
     let mut b = Buf(Vec::with_capacity(80 + e.name.len()));
     b.u32(SIG_CENTRAL);

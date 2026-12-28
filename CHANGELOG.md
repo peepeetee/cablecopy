@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- Share page: files with `:` or `\` in the name, or a line break as in the `Icon` files macOS makes, can be downloaded one by one and as a selection. Before, the page listed them but answered "not found", and the PowerShell command stopped there.
+- Share page: a .zip or the PowerShell command on Windows replaces what Windows does not allow in a name (`a:b.txt` becomes `a_b.txt`). Before, one such name could make Windows unpack nothing at all from the .zip.
+- Share page: a file whose name the sharing computer cannot store is now saved under a changed name, and the page says so. Before, the upload was refused.
+- Files unpacked from a .zip have the right time in programs that read only the zip format's own time, such as `Expand-Archive`. It was off by the time zone.
+- Share page on phones: a long upload folder no longer makes the page scroll sideways, and the header has its space above and below again in narrow windows.
+
 ## v0.7.0
 
 - Share page: one large choice between loose files and one .zip, at the top of the page. The same choice opens for a folder and for selected items, so a selection can now be fetched with a command too. The page remembers it.

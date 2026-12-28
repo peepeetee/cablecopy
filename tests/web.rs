@@ -1108,3 +1108,94 @@ fn scripts_have_unix_line_endings() {
         assert!(r.body.contains(&b'\n') && !r.body.contains(&b'\r'), "{s}");
     }
 }
+
+/// Names that macOS and Linux allow and Windows does not: they can be
+/// fetched one by one, and a visitor on Windows gets names it can store.
+#[cfg(unix)]
+#[test]
+fn awkward_names_download() {
+    let f = start();
+    let dir = f.dir.path().join("share/odd");
+    fs::create_dir_all(dir.join("x:y")).unwrap();
+    for n in ["a:b.txt", "back\\slash.txt", "what?.txt", "x:y/Icon\r"] {
+        fs::write(dir.join(n), n).unwrap();
+    }
+    let mut c = Conn::new(&f.addr);
+    let cookie = login(&mut c, &f.key);
+    let ck = [("Cookie", cookie.as_str())];
+    for (u, want) in [
+        ("a%3Ab.txt", "a:b.txt"),
+        ("back%5Cslash.txt", "back\\slash.txt"),
+        ("x%3Ay/Icon%0D", "x:y/Icon\r"),
+    ] {
+        let r = c.req("GET", &format!("/f/share/odd/{u}"), &ck, b"");
+        assert_eq!((r.code, &r.body[..]), (200, want.as_bytes()), "{u}");
+    }
+    for up in ["..", "..%2F..", "x%3Ay/..", "%2E%2E"] {
+        let r = c.req("GET", &format!("/f/share/odd/{up}/big.bin"), &ck, b"");
+        assert_eq!(r.code, 404, "{up}");
+    }
+
+    let zip_names = |c: &mut Conn, url: &str, agent: &str| {
+        let r = c.req("GET", url, &[ck[0], ("User-Agent", agent)], b"");
+        assert_eq!(r.code, 200, "{url}");
+        let z = zip::ZipArchive::new(Cursor::new(&r.body)).unwrap();
+        let mut n: Vec<String> = z.file_names().map(|n| n.unwrap().to_string()).collect();
+        n.sort();
+        n
+    };
+    let win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+    let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
+    let pick = "/z/share/odd?n=a%3Ab.txt&n=back%5Cslash.txt";
+    assert_eq!(zip_names(&mut c, pick, win), ["a_b.txt", "back_slash.txt"]);
+    let mut all = zip_names(&mut c, "/z/share/odd", win);
+    all.retain(|n| !n.ends_with('/'));
+    assert_eq!(
+        all,
+        [
+            "odd/a_b.txt",
+            "odd/back_slash.txt",
+            "odd/what_.txt",
+            "odd/x_y/Icon_"
+        ]
+    );
+    assert!(zip_names(&mut c, "/z/share/odd", mac).contains(&"odd/what?.txt".into()));
+
+    // The list for the Windows script: new names, addresses that work.
+    let r = c.req("GET", "/api/files/share/odd?win=1", &ck, b"");
+    let j = json(&r);
+    let one = j["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["n"] == "odd/a_b.txt")
+        .unwrap();
+    let r = c.req("GET", one["u"].as_str().unwrap(), &ck, b"");
+    assert_eq!(r.body, b"a:b.txt");
+}
+
+/// An upload with a name that cannot be stored here gets another one.
+#[test]
+fn awkward_names_upload() {
+    let f = start();
+    let mut c = Conn::new(&f.addr);
+    let cookie = login(&mut c, &f.key);
+    let ck = [("Cookie", cookie.as_str())];
+    let j = put(&mut c, &ck, "path=d%2Fa%3Ab.txt&batch=1", b"1");
+    assert_eq!(
+        (&j["saved"], &j["fixed"]),
+        (&"d/a_b.txt".into(), &true.into())
+    );
+    let j = put(&mut c, &ck, "path=d%2Fa%3Ab.txt&batch=1", b"2");
+    assert_eq!(j["saved"], "d/a_b (1).txt");
+    let j = put(&mut c, &ck, "path=..%5C..%5Cup.txt", b"3");
+    assert_eq!(j["saved"], ".._.._up.txt");
+    let j = put(&mut c, &ck, "path=plain.txt", b"4");
+    assert_eq!(j["fixed"], false);
+    if cfg!(windows) {
+        let j = put(&mut c, &ck, "path=con.txt", b"5");
+        assert_eq!(j["saved"], "_con.txt");
+        let j = put(&mut c, &ck, "path=what%3F.txt", b"6");
+        assert_eq!(j["saved"], "what_.txt");
+    }
+}

@@ -11,7 +11,7 @@
 //! stream to a temp file and are moved into place (see [`OnExist`]).
 
 use crate::dropped::DropTree;
-use crate::sanitize::{safe_join, sanitize_rel};
+use crate::sanitize::{is_child_name, safe_join, storable};
 use crate::server::{claim_dir, is_partial_dir, same_contents, unique_path, Logger, OnExist};
 use crate::tarstream::{tar_len, write_tar};
 use crate::util::{free_space, gbps, hostname, human_bytes, random_bytes, show_path, tune_stream};
@@ -856,6 +856,50 @@ fn zip_entries(path: &Path, prefix: &str, out: &mut Vec<ZipEntry>) -> io::Result
     Ok(())
 }
 
+/// Whether the browser says that it runs on Windows.
+fn on_windows(req: &Req) -> bool {
+    req.header("user-agent")
+        .is_some_and(|a| a.contains("Windows"))
+}
+
+/// Names Windows can store, for an archive or a list that is unpacked there.
+/// One name it refuses can make an unpacker give up on the whole archive.
+/// Folders must come before what is in them.
+fn windows_names(entries: &mut [ZipEntry]) {
+    let mut folders: HashMap<String, String> = HashMap::new();
+    // Windows does not tell `A` from `a`.
+    let mut used: HashSet<String> = HashSet::with_capacity(entries.len());
+    for e in entries {
+        let path = e.name.trim_end_matches('/');
+        let (up, leaf) = match path.rsplit_once('/') {
+            Some((up, leaf)) => (
+                match folders.get(up) {
+                    Some(to) => format!("{to}/"),
+                    None => up.split('/').map(|c| storable(c, true) + "/").collect(),
+                },
+                leaf,
+            ),
+            None => (String::new(), path),
+        };
+        let name = storable(leaf, true);
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, x)) if e.src.is_some() && !s.is_empty() => (s, format!(".{x}")),
+            _ => (name.as_str(), String::new()),
+        };
+        let mut to = format!("{up}{name}");
+        let mut n = 0;
+        while !used.insert(to.to_lowercase()) {
+            n += 1;
+            to = format!("{up}{stem} ({n}){ext}");
+        }
+        if e.src.is_none() {
+            folders.insert(path.to_string(), to.clone());
+            to.push('/');
+        }
+        e.name = to;
+    }
+}
+
 struct Counting<'a, W: Write> {
     w: W,
     n: &'a AtomicU64,
@@ -1263,7 +1307,9 @@ impl WebServer {
             return Ok((root.node.clone(), root.name.clone()));
         }
         let rel = rest.join("/");
-        sanitize_rel(&rel, cfg!(windows)).map_err(|_| ())?;
+        if !rest.iter().all(|c| is_child_name(c, cfg!(windows))) {
+            return Err(());
+        }
         if !root.node.is_dir() {
             return Err(());
         }
@@ -1516,7 +1562,7 @@ impl WebServer {
         names.dedup();
         let mut out = Vec::new();
         for n in &names {
-            if n.contains(['/', '\\']) {
+            if n.contains('/') {
                 return None;
             }
             let segs = [base, std::slice::from_ref(n)].concat();
@@ -1537,7 +1583,7 @@ impl WebServer {
 
     /// `GET /api/files/ROOT/SUB...`: everything in a folder, however deep,
     /// a folder before what is in it: its name from this folder on, and
-    /// for files the address, size and time.
+    /// for files the address, size and time. `win`: with names for Windows.
     fn api_files(
         &self,
         req: &Req,
@@ -1556,18 +1602,24 @@ impl WebServer {
             Some(Err(e)) => return self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
             Some(Ok((es, _))) => es,
         };
+        let mut names = list.clone();
+        // `win`: the script for Windows saves them under names it can store.
+        if req.q("win").is_some() {
+            windows_names(&mut names);
+        }
         let v: Vec<serde_json::Value> = list
             .iter()
-            .map(|e| {
+            .zip(&names)
+            .map(|(e, to)| {
                 if e.src.is_none() {
-                    return serde_json::json!({ "n": e.name.trim_end_matches('/'), "d": true });
+                    return serde_json::json!({ "n": to.name.trim_end_matches('/'), "d": true });
                 }
                 let path: Vec<String> = format!("{up}{}", e.name)
                     .split('/')
                     .map(pct_encode)
                     .collect();
                 serde_json::json!({
-                    "n": e.name, "u": format!("/f/{}", path.join("/")),
+                    "n": to.name, "u": format!("/f/{}", path.join("/")),
                     "s": e.size, "m": e.mtime,
                 })
             })
@@ -1631,7 +1683,7 @@ impl WebServer {
                     "ASK",
                     if ps { ["$false", "$true"] } else { ["0", "1"] }[ask as usize],
                 ),
-                ("LIST", &format!("{origin}/api/files{path}?{q}")),
+                ("LIST", &format!("{origin}/api/files{path}?win=1&{q}")),
                 ("TAR", &format!("{origin}{tar}?{q}&id=")),
                 ("PROGRESS", &format!("{origin}/api/progress?{key}&id=")),
                 ("ORIGIN", &origin),
@@ -1698,7 +1750,10 @@ impl WebServer {
         match self.entries(req, segs) {
             None => self.text(w, ctx, 404, "not found"),
             Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
-            Some(Ok((es, name))) => {
+            Some(Ok((mut es, name))) => {
+                if matches!(kind, Archive::Zip) && on_windows(req) {
+                    windows_names(&mut es);
+                }
                 let id = req.query.iter().find(|(k, _)| k == "id");
                 let id = id.map_or("", |(_, v)| v.as_str());
                 self.stream_archive(w, ctx, &es, &name, kind, id)
@@ -1963,6 +2018,11 @@ impl WebServer {
                     self.log(format!(
                         "  {saved} was already here, identical: left as it was"
                     ));
+                } else if rel_in.fixed {
+                    self.log(format!(
+                        "  saved as {saved} ({:?} cannot be a name here)",
+                        rel_in.asked
+                    ));
                 } else if saved != rel_in.asked {
                     self.log(format!(
                         "  saved as {saved} ({} already exists)",
@@ -1975,6 +2035,7 @@ impl WebServer {
                     "bytes": total,
                     "unchanged": unchanged,
                     "renamed": !unchanged && saved != rel_in.asked,
+                    "fixed": rel_in.fixed,
                 })
                 .to_string();
                 self.respond(w, ctx, 201, "application/json", body.as_bytes(), &[])
@@ -2002,6 +2063,14 @@ impl WebServer {
         claim: bool,
     ) -> Result<(UpRel, PathBuf), (u16, String)> {
         let rel_in = req.q("path").unwrap_or("");
+        // A name that cannot be stored here is changed, not refused.
+        let fixed = rel_in
+            .split('/')
+            .map(|c| storable(c, cfg!(windows)))
+            .collect::<Vec<_>>()
+            .join("/");
+        let asked = rel_in;
+        let rel_in = fixed.as_str();
         match safe_join(dir, rel_in) {
             Ok(_) if !rel_in.split('/').any(hidden) => {}
             Ok(_) => return Err((400, "reserved name".into())),
@@ -2014,10 +2083,12 @@ impl WebServer {
             dir.to_path_buf()
         } else {
             let mut p = dir.to_path_buf();
-            safe_join(dir, into).map_err(|e| (400, e))?;
             for c in into.split('/') {
                 if hidden(c) {
                     return Err((400, "reserved name".into()));
+                }
+                if !is_child_name(c, cfg!(windows)) {
+                    return Err((400, format!("unsafe path {into:?}")));
                 }
                 p.push(c);
                 if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
@@ -2034,15 +2105,14 @@ impl WebServer {
             }
         };
         // A folder upload that already exists here goes into "name (n)".
-        let mapped = under(if claim {
+        let inner = if claim {
             self.batch_folder(&base, req.q("batch"), rel_in)
                 .map_err(|e| (500, format!("cannot create folder: {e}")))?
         } else {
             self.batch_lookup(req.q("batch"), rel_in)
-        });
-        let rel_in = under(rel_in.to_string());
-        let rel_in = rel_in.as_str();
-        let dest = safe_join(dir, &mapped).map_err(|e| (400, e))?;
+        };
+        let dest = safe_join(&base, &inner).map_err(|e| (400, e))?;
+        let mapped = under(inner);
         // Do not follow a symlink inside the upload folder out of it.
         let mut p = dir.to_path_buf();
         let parts: Vec<&str> = mapped.split('/').collect();
@@ -2056,7 +2126,8 @@ impl WebServer {
         }
         Ok((
             UpRel {
-                asked: rel_in.to_string(),
+                asked: under(asked.to_string()),
+                fixed: rel_in != asked,
                 mapped,
             },
             dest,
@@ -2467,7 +2538,12 @@ impl WebServer {
         match self.picked(&base, names) {
             None => self.text(w, ctx, 404, "not found"),
             Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
-            Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, Archive::Zip, ""),
+            Some(Ok((mut es, name))) => {
+                if on_windows(req) {
+                    windows_names(&mut es);
+                }
+                self.stream_archive(w, ctx, &es, &name, Archive::Zip, "")
+            }
         }
     }
 }
@@ -2604,6 +2680,8 @@ fn valid_id(id: &str) -> bool {
 /// renaming.
 struct UpRel {
     asked: String,
+    /// The name cannot be stored here, so another one is used.
+    fixed: bool,
     mapped: String,
 }
 
@@ -2750,6 +2828,47 @@ pub fn lang_js() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn names_for_windows() {
+        let e = |name: &str| ZipEntry {
+            name: name.into(),
+            src: (!name.ends_with('/')).then(|| FileSource::Disk(name.into())),
+            size: 0,
+            mtime: 0,
+        };
+        let mut es = [
+            "d/",
+            "d/a:b.txt",
+            "d/a_b.txt",
+            "d/a?b.txt",
+            "d/x:/",
+            "d/x:/CON",
+            "d/x_/",
+            "d/x_/CON",
+            "d/Same",
+            "d/same",
+            "d/測試.txt",
+        ]
+        .map(e);
+        windows_names(&mut es);
+        assert_eq!(
+            es.map(|e| e.name),
+            [
+                "d/",
+                "d/a_b.txt",
+                "d/a_b (1).txt",
+                "d/a_b (2).txt",
+                "d/x_/",
+                "d/x_/_CON",
+                "d/x_ (1)/",
+                "d/x_ (1)/_CON",
+                "d/Same",
+                "d/same (1)",
+                "d/測試.txt",
+            ]
+        );
+    }
 
     /// The English texts of a script: the first argument of every `L('...')`.
     fn script_texts(js: &str) -> BTreeSet<String> {

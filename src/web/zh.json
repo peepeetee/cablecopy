@@ -142,6 +142,7 @@
     "Retry (resumes)": "重試（續傳）",
     "Retry {0}": "重試 {0}",
     "Already there, identical: left as it was": "已有相同的檔案：保持不變",
+    "Saved as {0} (the name is not allowed there)": "已存為 {0}（對方電腦不允許原名稱）",
     "Saved as {0} (the name was taken)": "已存為 {0}（原名稱已被使用）",
     "Sent {0} in {1}": "已傳送 {0}，費時 {1}",
     "Sent the last {0} of {1} in {2} (resumed)": "已傳送剩餘的 {0}（共 {1}），費時 {2}（續傳）",

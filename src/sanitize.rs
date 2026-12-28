@@ -59,6 +59,47 @@ pub fn sanitize_rel(p: &str, windows: bool) -> Result<String, String> {
     Ok(p.to_string())
 }
 
+/// `c`, one part of a path, with `_` for what [`sanitize_rel`] refuses in it,
+/// so that a file can be kept under almost its own name. What could lead
+/// elsewhere (``, `.`, `..`, a NUL byte) stays, and is still refused.
+pub fn storable(c: &str, windows: bool) -> String {
+    if c == "." || c == ".." {
+        return c.to_string();
+    }
+    let mut s: String = c
+        .char_indices()
+        .map(|(i, ch)| match ch {
+            '\0' => ch,
+            '\\' => '_',
+            ch if (ch as u32) < 0x20 => '_',
+            ':' if i == 1 || windows => '_',
+            '<' | '>' | '"' | '|' | '?' | '*' if windows => '_',
+            ch => ch,
+        })
+        .collect();
+    if windows {
+        let kept = s.trim_end_matches(['.', ' ']).len();
+        let tail = s.len() - kept;
+        s.truncate(kept);
+        s.push_str(&"_".repeat(tail));
+        let base = s.split('.').next().unwrap_or("").trim_end().to_uppercase();
+        if WINDOWS_RESERVED.contains(&base.as_str()) {
+            s.insert(0, '_');
+        }
+    }
+    s
+}
+
+/// Whether `c` can only be the name of something directly in a folder. Unlike
+/// [`sanitize_rel`], this is for finding what is already on this computer,
+/// where macOS and Linux allow names such as `a:b` and `a\b`.
+pub fn is_child_name(c: &str, windows: bool) -> bool {
+    if windows {
+        return !c.contains('/') && sanitize_rel(c, true).is_ok();
+    }
+    !matches!(c, "" | "." | "..") && !c.contains(['/', '\0'])
+}
+
 /// Sanitise `rel` for the current OS and join it under `root`,
 /// double-checking that the result cannot escape `root`.
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -121,6 +162,47 @@ mod tests {
             "a/\u{1}b",
         ] {
             assert!(sanitize_rel(p, false).is_err(), "accepted {p:?}");
+        }
+    }
+
+    #[test]
+    fn storable_names_pass_the_check() {
+        for (c, unix, windows) in [
+            ("a b.txt", "a b.txt", "a b.txt"),
+            ("a:b.txt", "a_b.txt", "a_b.txt"),
+            ("ab:c", "ab:c", "ab_c"),
+            ("what?.txt", "what?.txt", "what_.txt"),
+            ("back\\slash", "back_slash", "back_slash"),
+            ("..\\..\\x", ".._.._x", ".._.._x"),
+            ("Icon\r", "Icon_", "Icon_"),
+            ("dot.", "dot.", "dot_"),
+            ("dots. .", "dots. .", "dots___"),
+            ("...", "...", "___"),
+            ("con.txt", "con.txt", "_con.txt"),
+            ("CON", "CON", "_CON"),
+            ("測試?", "測試?", "測試_"),
+        ] {
+            for (w, want) in [(false, unix), (true, windows)] {
+                let got = storable(c, w);
+                assert_eq!(got, want, "{c:?} windows={w}");
+                assert!(sanitize_rel(&got, w).is_ok(), "{got:?} windows={w}");
+            }
+        }
+        for c in ["", ".", "..", "a\0b"] {
+            assert!(sanitize_rel(&storable(c, true), true).is_err(), "{c:?}");
+            assert!(sanitize_rel(&storable(c, false), false).is_err(), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn child_names() {
+        for c in ["a:b", "a\\b", "Icon\r", "what?", "..."] {
+            assert!(is_child_name(c, false), "{c:?}");
+            assert!(!is_child_name(c, true), "{c:?} on Windows");
+        }
+        for c in ["", ".", "..", "a/b", "../b", "a\0"] {
+            assert!(!is_child_name(c, false), "{c:?}");
+            assert!(!is_child_name(c, true), "{c:?} on Windows");
         }
     }
 

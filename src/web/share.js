@@ -726,6 +726,7 @@ function pump() {
       u.state = 'done'; u.sent = u.file.size;
       u.renamed = !!j.renamed;
       u.note = j.unchanged ? L('Already there, identical: left as it was') :
+        j.fixed ? L('Saved as {0} (the name is not allowed there)', j.saved) :
         j.renamed ? L('Saved as {0} (the name was taken)', j.saved) :
         doneNote(u);
     }; }(u), function (u) { return function (e) {

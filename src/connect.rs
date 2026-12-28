@@ -236,6 +236,15 @@ pub fn listen(addr: SocketAddr, ifindex: u32) -> io::Result<Vec<TcpListener>> {
     Ok(vec![TcpListener::bind(addr)?])
 }
 
+/// Keep an accepted connection from the programs we start. On Windows they
+/// get a copy of it otherwise: it then stays open until they end, and is
+/// reset at that moment.
+pub fn keep_from_children(s: &TcpStream) {
+    #[cfg(windows)]
+    let _ = socket2::SockRef::from(s).set_no_inherit(true);
+    let _ = s;
+}
+
 /// The first of `ports` that can be listened on at all of our addresses,
 /// which `addrs` lists for a port. The caller listens on it next; nothing
 /// keeps the port until then.
@@ -373,6 +382,31 @@ pub fn connect_any(targets: &[Target], timeout: Duration) -> io::Result<(TcpStre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_started_program_does_not_hold_a_connection() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (b, _) = l.accept().unwrap();
+        keep_from_children(&b);
+        // Runs for some 5 seconds.
+        let mut child = match cfg!(windows) {
+            true => Command::new("ping")
+                .args(["-n", "6", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn(),
+            false => Command::new("sleep").arg("5").spawn(),
+        }
+        .unwrap();
+        drop(b);
+        a.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let end = a.read(&mut [0; 1]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(end.unwrap(), 0);
+    }
     use crate::netif::IfAddr;
     use std::net::TcpListener;
 

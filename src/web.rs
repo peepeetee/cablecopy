@@ -1629,11 +1629,7 @@ impl WebServer {
             &[
                 (
                     "ASK",
-                    if ps {
-                        ["$false", "$true"]
-                    } else {
-                        ["0", "1"]
-                    }[ask as usize],
+                    if ps { ["$false", "$true"] } else { ["0", "1"] }[ask as usize],
                 ),
                 ("LIST", &format!("{origin}/api/files{path}?{q}")),
                 ("TAR", &format!("{origin}{tar}?{q}&id=")),

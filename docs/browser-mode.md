@@ -23,6 +23,45 @@ It prints what to type on the other computer:
   No key is needed on a direct cable (--with-key asks for one).
 ```
 
+## The same address every time: `--dhcp`
+
+```sh
+cablecopy web ~/Movies/project --dhcp        # the other computer opens http://192.168.67.1
+```
+
+Without it, both computers give themselves a `169.254` address, which can take
+up to a minute and differs between computers. With `--dhcp` this computer is
+`192.168.67.1`, and a small DHCP server gives the other one `192.168.67.2`. The
+other computer needs no cablecopy and no setup, only automatic addressing,
+which is the default. Tested on virtual cables with the DHCP clients of Windows,
+macOS and Linux, not on a real cable yet.
+
+- **Administrator rights.** cablecopy asks once at each start. A second
+  process does the part that needs them and ends with sharing.
+- **Which address.** `192.168.67.1`; if this computer already uses that range,
+  `172.16.67.1`, then `10.67.67.1`; if all three are taken, no DHCP and the
+  usual `169.254` address. `--dhcp=192.168.5.1` sets your own, and stops if it
+  is taken. cablecopy cannot see the networks of the other computer: if the
+  page does not load there, try your own address.
+- **Not on a network.** A second DHCP server can cut other devices off, so
+  cablecopy looks for one before it starts, again before its first answer and
+  every 10 seconds after that. It stops if one answers, if the port gets an
+  address from a network, or if more than one other device asks for an address.
+  Plug the cable in again to have it look anew.
+- **Nothing is left behind.** The port keeps its automatic settings; it only
+  gets one more address, which is never stored. It is removed when sharing
+  stops, also after a crash or a closed window, and by a restart at the latest.
+  The other computer returns to its own settings within two minutes.
+- **Its internet keeps working.** It is told no router and no name server, so
+  it goes on using its Wi-Fi.
+- **Which port.** The one with a cable and no network, Ethernet before USB4.
+  `--dhcp-port NAME` picks another (names as in `cablecopy interfaces`).
+- **Already plugged in?** If the other computer does not connect within a few
+  seconds, unplug the cable and plug it in again: after a minute without an
+  answer computers only ask every few minutes.
+- **On both computers.** The first to start gives out the addresses; if both
+  start together, they agree on one. Each can open the other's page.
+
 | Light | Dark |
 | --- | --- |
 | ![The share page in light mode: a folder list with thumbnails, sizes and dates](web-light-desktop.png) | ![The share page in dark mode](web-dark-desktop.png) |

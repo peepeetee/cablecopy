@@ -73,6 +73,7 @@ pub struct WebArgs {
     pub key: Option<String>,
     pub any: bool,
     pub bind: Option<String>,
+    pub dhcp: Option<crate::dhcpcli::Wish>,
 }
 
 pub fn cmd_web(a: WebArgs) -> Result<()> {
@@ -86,6 +87,7 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         key,
         any,
         bind,
+        dhcp,
     } = a;
     let up = (!no_upload).then(|| upload_dir.unwrap_or_else(default_dir));
     let roots = if !paths.is_empty() {
@@ -121,6 +123,12 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     })?;
     let key = srv.key().to_string();
 
+    // First, so that the address is there when the listeners start.
+    let with_dhcp = match dhcp {
+        Some(wish) => crate::dhcpcli::start(wish)?,
+        None => false,
+    };
+
     // Remember the IPv4 addresses we listen on; once the instructions are
     // printed, announce links that come up later.
     let v4: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
@@ -152,7 +160,11 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
     listen(port)?;
     // Port 80 as well, so there is no port to type. It may be taken or need
     // root; the addresses then keep their port.
-    if port == web::WEB_PORT && !any && bind.is_none() && crate::setup::short_port_allowed() {
+    if port == web::WEB_PORT
+        && !any
+        && bind.is_none()
+        && (with_dhcp || crate::setup::short_port_allowed())
+    {
         let _ = listen(web::SHORT_PORT);
     }
 
@@ -169,7 +181,12 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         .unwrap()
         .iter()
         .partition(|a| a.port() == web::SHORT_PORT && port != web::SHORT_PORT);
-    let addrs: Vec<IpAddr> = addrs.iter().map(|a| a.ip()).collect();
+    let mut addrs: Vec<IpAddr> = addrs.iter().map(|a| a.ip()).collect();
+    // The address of --dhcp is the one to type; 169.254 ones work as well,
+    // but would only raise the question which.
+    if addrs.iter().any(|a| !cablecopy::netif::is_link_local4(a)) {
+        addrs.retain(|a| !cablecopy::netif::is_link_local4(a));
+    }
     let port_at = |ip: &IpAddr| match short.iter().any(|s| s.ip() == *ip) {
         true => web::SHORT_PORT,
         false => port,
@@ -206,6 +223,13 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
             println!();
             println!("  If it does not load, add :{port} to the end of the address.");
         }
+        if with_dhcp && !shown_addrs.iter().any(cablecopy::netif::is_link_local4) {
+            println!();
+            println!(
+                "  If the other computer has no connection after a few seconds, unplug the cable"
+            );
+            println!("  and plug it in again.");
+        }
     }
     println!();
     if with_key_shown(&srv, &shown_addrs) {
@@ -214,15 +238,20 @@ pub fn cmd_web(a: WebArgs) -> Result<()> {
         println!("  No key is needed on a direct cable (--with-key asks for one).");
     }
     println!();
-    println!("  If the page does not load from a Windows PC running Tailscale (or another VPN),");
-    println!(
-        "  the VPN is taking 169.254.x.x traffic. Fix: `cablecopy setup` on that PC, or in an"
-    );
-    println!("  admin PowerShell there:");
-    println!("      {}", crate::doctor::WIN_METRIC_FIX_ANY);
-    println!("  `cablecopy doctor` on either side checks the route and the firewall.");
-    println!();
-    crate::doctor::web_route_hint();
+    // Only the 169.254 range has rivals: --dhcp picks a free one.
+    if shown_addrs.iter().all(cablecopy::netif::is_link_local4) {
+        println!(
+            "  If the page does not load from a Windows PC running Tailscale (or another VPN),"
+        );
+        println!(
+            "  the VPN is taking 169.254.x.x traffic. Fix: `cablecopy setup` on that PC, or in an"
+        );
+        println!("  admin PowerShell there:");
+        println!("      {}", crate::doctor::WIN_METRIC_FIX_ANY);
+        println!("  `cablecopy doctor` on either side checks the route and the firewall.");
+        println!();
+        crate::doctor::web_route_hint();
+    }
     shown.store(true, Ordering::Relaxed);
 
     progress_loop(&srv, tty)

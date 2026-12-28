@@ -2,9 +2,11 @@
 //! macOS: hardware port names from `networksetup`, link state and bridge
 //! members from `ifconfig` (IFF_RUNNING is always set on macOS).
 
+use super::unix::run;
 use super::Iface;
 use std::collections::HashMap;
 use std::io;
+use std::net::Ipv4Addr;
 use std::process::Command;
 
 pub use super::unix::{index_to_name, name_to_index};
@@ -88,6 +90,62 @@ pub fn parse_ifconfig(s: &str) -> HashMap<String, IfconfigInfo> {
     out
 }
 
+/// Give an interface one more IPv4 address, until the next restart. The
+/// network service there stays on automatic. Needs root.
+pub fn add_addr4(it: &Iface, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
+    let mask = Ipv4Addr::from(u32::MAX << (32 - prefix.clamp(1, 32)));
+    run(
+        "/sbin/ifconfig",
+        &[
+            &it.name,
+            "inet",
+            &ip.to_string(),
+            "netmask",
+            &mask.to_string(),
+            "alias",
+        ],
+    )
+    .map(drop)
+}
+
+pub fn remove_addr4(it: &Iface, ip: Ipv4Addr, _prefix: u8) -> io::Result<()> {
+    run(
+        "/sbin/ifconfig",
+        &[&it.name, "inet", &ip.to_string(), "-alias"],
+    )
+    .map(drop)
+}
+
+/// IPv4 routes: network, prefix, interface name.
+pub fn routes4() -> io::Result<Vec<(Ipv4Addr, u8, String)>> {
+    run("/usr/sbin/netstat", &["-rn", "-f", "inet"]).map(|s| parse_routes(&s))
+}
+
+/// Parse `netstat -rn -f inet`, which shortens networks: "10", "169.254",
+/// "192.168.1", "172.16/12".
+fn parse_routes(s: &str) -> Vec<(Ipv4Addr, u8, String)> {
+    s.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (net, prefix) = match f.first()?.split_once('/') {
+                Some((n, p)) => (n, Some(p.parse().ok()?)),
+                None => (f[0], None),
+            };
+            let parts: Vec<u8> = net
+                .split('.')
+                .map(|p| p.parse().ok())
+                .collect::<Option<_>>()?;
+            if parts.len() > 4 {
+                return None;
+            }
+            let mut o = [0u8; 4];
+            o[..parts.len()].copy_from_slice(&parts);
+            let prefix = prefix.unwrap_or(parts.len() as u8 * 8);
+            Some((o.into(), prefix, f.get(3)?.to_string()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +161,29 @@ bridge0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\
 \tmember: en1 flags=3<LEARNING,DISCOVER>\n\t        ifmaxaddr 0 port 10 priority 0 path cost 0\n\
 \tmember: en2 flags=3<LEARNING,DISCOVER>\n\tmedia: <unknown type>\n\tstatus: inactive\n\
 lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n";
+
+    #[test]
+    fn routes() {
+        let r = parse_routes(
+            "Routing tables\n\nInternet:\n\
+             Destination        Gateway            Flags               Netif Expire\n\
+             default            192.168.1.1        UGScg                 en0\n\
+             10                 link#22            UCS                 utun4\n\
+             172.16/12          link#22            UCS                 utun4\n\
+             192.168.1          link#11            UCS                   en0      !\n\
+             192.168.1.5/32     link#11            UCS                   en0      !\n",
+        );
+        let got: Vec<String> = r.iter().map(|(i, p, d)| format!("{i}/{p} {d}")).collect();
+        assert_eq!(
+            got,
+            [
+                "10.0.0.0/8 utun4",
+                "172.16.0.0/12 utun4",
+                "192.168.1.0/24 en0",
+                "192.168.1.5/32 en0"
+            ]
+        );
+    }
 
     #[test]
     fn hardware_ports() {

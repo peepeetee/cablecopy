@@ -77,9 +77,23 @@ pub fn getifaddrs_list() -> io::Result<Vec<Iface>> {
                 });
             }
             #[cfg(target_os = "macos")]
-            libc::AF_LINK if !ifa.ifa_data.is_null() => {
-                let d = unsafe { &*(ifa.ifa_data as *const libc::if_data) };
-                out[pos].mtu = d.ifi_mtu;
+            libc::AF_LINK => {
+                if !ifa.ifa_data.is_null() {
+                    let d = unsafe { &*(ifa.ifa_data as *const libc::if_data) };
+                    out[pos].mtu = d.ifi_mtu;
+                }
+                // The name comes first in sdl_data, then the address; the
+                // whole may be longer than the declared struct.
+                let sdl = ifa.ifa_addr as *const libc::sockaddr_dl;
+                let (nlen, alen) = unsafe { ((*sdl).sdl_nlen, (*sdl).sdl_alen) };
+                if alen == 6 {
+                    let mut mac = [0u8; 6];
+                    unsafe {
+                        let data = std::ptr::addr_of!((*sdl).sdl_data) as *const u8;
+                        std::ptr::copy_nonoverlapping(data.add(nlen as usize), mac.as_mut_ptr(), 6);
+                    }
+                    out[pos].mac = Some(mac);
+                }
             }
             _ => {}
         }
@@ -103,4 +117,17 @@ pub fn index_to_name(idx: u32) -> Option<String> {
         return None;
     }
     Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+}
+
+/// Run a system tool that must succeed; its output, or its error as ours.
+pub fn run(cmd: &str, args: &[&str]) -> io::Result<String> {
+    let o = std::process::Command::new(cmd).args(args).output()?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    Err(io::Error::other(format!(
+        "{cmd} {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&o.stderr).trim()
+    )))
 }

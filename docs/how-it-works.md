@@ -51,7 +51,8 @@ data conns ×N: Hello(v1, session) → Chunk(file, offset, xxh3, payload)* → E
 Source layout: `src/proto.rs` (framing), `src/plan.rs` (chunk planning),
 `src/sanitize.rs` (path safety), `src/server.rs` / `src/client.rs` (receiver /
 sender), `src/connect.rs` (interface-pinned connects, happy eyeballs),
-`src/netif/` (interface detection per OS), `src/discovery.rs`,
+`src/netif/` (interface detection per OS), `src/discovery.rs`, `src/dhcp.rs` + `src/cabledhcp.rs` +
+`src/dhcpcli.rs` (`web --dhcp`: messages, the elevated process, the command),
 `src/main.rs` + `src/doctor.rs` (CLI), `tests/loopback.rs` (integration tests).
 
 ## Why IP over Thunderbolt?

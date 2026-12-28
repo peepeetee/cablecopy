@@ -32,7 +32,7 @@ Flags: `serve [--dir DIR] [--port 46702] [--any] [--bind ADDR] [--on-exist renam
 `pair [--to HOST|auto] [--code CODE] [--list] [--forget NAME]`,
 `doctor [--to HOST|auto] [--port 46702]`,
 `setup [--dry-run] [--undo] [--mtu 9000 | --keep-mtu] [--keep-metric]`,
-`web [PATH...] [--port 46704] [--upload-dir DIR] [--no-upload] [--on-exist rename|skip|overwrite] [--with-key] [--key KEY] [--any] [--bind ADDR]` (no key is asked on a direct cable; `--with-key` asks for a new 4-digit one, `--key` for yours).
+`web [PATH...] [--port 46704] [--upload-dir DIR] [--no-upload] [--on-exist rename|skip|overwrite] [--with-key] [--key KEY] [--any] [--bind ADDR] [--dhcp[=ADDRESS]] [--dhcp-port NAME]` (no key is asked on a direct cable; `--with-key` asks for a new 4-digit one, `--key` for yours).
 `cablecopy --help` lists everything.
 
 - `serve` binds only to Thunderbolt/USB4 interface addresses (re-scanned every
@@ -100,6 +100,6 @@ Flags: `serve [--dir DIR] [--port 46702] [--any] [--bind ADDR] [--on-exist renam
   as Tailscale, or Wi-Fi on macOS, may hold a 169.254.0.0/16 route that would
   otherwise win. `doctor` reports such routes.
 - Ports: TCP 46702 for transfers, UDP 46703 for discovery, TCP 46704 for
-  `cablecopy web` (and TCP 80 where it can be had). The first three are unassigned
+  `cablecopy web` (and TCP 80 where it can be had). `web --dhcp` also uses UDP 67, 68 and 46705. The first three are unassigned
   in the IANA registry and below the 49152–65535 range that macOS and Windows
   use for outgoing connections. Change with `--port`.

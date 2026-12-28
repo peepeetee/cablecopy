@@ -2603,8 +2603,11 @@ mod tests {
         for s in [
             include_str!("app.rs"),
             include_str!("auth.rs"),
+            include_str!("cabledhcp.rs"),
             include_str!("client.rs"),
             include_str!("connect.rs"),
+            include_str!("dhcp.rs"),
+            include_str!("dhcpcli.rs"),
             include_str!("discovery.rs"),
             include_str!("doctor.rs"),
             include_str!("dropped.rs"),

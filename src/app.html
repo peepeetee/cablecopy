@@ -177,11 +177,13 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
       <div class="row" style="margin-top:12px">
         <label class="row" style="gap:6px"><input type="checkbox" id="sup"> Accept uploads</label>
         <label class="row" style="gap:6px"><input type="checkbox" id="swk"> Ask for a key</label>
+        <label class="row" style="gap:6px"><input type="checkbox" id="seasy"> Easy addresses</label>
         <label class="row" style="gap:6px">Port: <input type="text" id="sport" placeholder="automatic" inputmode="numeric" maxlength="5" style="width:92px"></label>
         <span class="grow"></span>
         <label class="row" style="gap:6px">If an upload is already here:
           <select id="sonex"><option value="rename">keep both (rename)</option><option value="skip">skip identical files</option><option value="overwrite">overwrite</option></select></label>
       </div>
+      <div class="sub" style="margin-top:8px">Easy addresses: each cable gets a short address such as http://192.168.67.1 instead of 169.254.x.x. You are asked for administrator approval each time sharing starts.</div>
       <div class="row" id="sdirrow" style="margin-top:8px"><span class="sub">Uploads go to:</span><span id="sdir" class="grow" style="word-break:break-all"></span><button class="small" id="schange">Change…</button></div>
       <div class="row" style="margin-top:12px"><button class="primary" id="son">Start sharing</button><button id="soff" class="hide">Stop sharing</button></div>
       <div class="err" id="serr"></div>
@@ -189,6 +191,7 @@ details summary{cursor:pointer;color:var(--sub);font-size:13px;margin-top:8px}
     <div class="card hide" id="sinfo">
       <div class="sub" id="swhere"></div>
       <div id="surls"></div>
+      <div class="sub hide" id="seasyst" style="margin-top:10px"></div>
       <div class="sub hide" id="sfw" style="margin-top:10px"></div>
       <div id="skeyrow" style="margin-top:10px"><span class="sub">Then type this key:</span> <span class="code" id="skey" style="font-size:22px"></span></div>
       <div class="sub" id="sqrof" style="margin-top:10px"></div>
@@ -351,16 +354,19 @@ function renderShare(){var s=S.share||{},its=s.items||[];$('sdot').classList.tog
 var h=its.map(function(i){return'<li><span>'+esc(i.name)+(i.dropped?' <span class="'+(i.gone?'err':'sub')+'">'+(i.gone?L('not shared any more: the window it was dropped on was closed. Drop it again.'):files(i.files)+', '+hb(i.bytes))+'</span>':'')+'</span><button class="x" data-i="'+i.id+'" title="'+L('Stop sharing this')+'">×</button></li>'}).join('');
 if(h!==renderShare.items){renderShare.items=h;$('sitems').innerHTML=h;$('sitems').querySelectorAll('.x').forEach(function(b){b.onclick=function(){share({remove:+b.dataset.i})}})}
 $('snone').textContent=its.length?'':L('Nothing chosen: the folder {0} is shared.',s.dir||'');
-$('sup').checked=!!s.uploads;$('swk').checked=!!s.with_key;if(document.activeElement!==$('sonex'))$('sonex').value=s.on_exist||'rename';
+$('sup').checked=!!s.uploads;$('swk').checked=!!s.with_key;$('seasy').checked=!!s.easy;if(document.activeElement!==$('sonex'))$('sonex').value=s.on_exist||'rename';
 if(renderShare.port!==s.port){renderShare.port=s.port;$('sport').value=s.port||''}
 $('sonex').disabled=!s.uploads;$('sdirrow').classList.toggle('hide',!s.uploads);$('sdir').textContent=s.dir||'';
 var act=s.active||[],rec=s.recent||[];$('sxfers').classList.toggle('hide',!s.on||!(act.length+rec.length));
 if(!s.on){speeds={};return}
-var ls=s.links||[],many=ls.length>1;if(!ls.some(function(l){return l.url===qrOf}))qrOf=ls.length?ls[0].url:'';
+var ez=s.easy_now||{},wait=ez.phase==='asking'||ez.phase==='looking',ls=wait?[]:s.links||[],many=ls.length>1;if(!ls.some(function(l){return l.url===qrOf}))qrOf=ls.length?ls[0].url:'';
 $('swhere').textContent=many?L('Each computer has its own address to open:'):ls.length&&ls[0].label?L('On the other computer ({0}), open:',port(ls[0].label)):L('On the other computer, open:');
-h=ls.map(function(l){return many?'<div class="link"><div class="grow"><div class="d">'+esc(l.label?port(l.label):L('Other link'))+'</div><div class="url">'+esc(l.url)+'</div></div><button class="small" data-u="'+esc(l.url)+'"'+(l.url===qrOf?' disabled':'')+'>'+L('QR code')+'</button></div>':'<div class="url">'+esc(l.url)+'</div>'}).join('')||'<div class="sub">'+L('No cable address yet; it appears here when the link comes up.')+'</div>';
-if(s.name_url)h+=many?'<div class="link"><div class="grow"><div class="d">'+L('The same by name, on any of them')+'</div><div class="url">'+esc(s.name_url)+'</div></div></div>':'<div class="url">'+esc(s.name_url)+'</div>';
+h=ls.map(function(l){return many?'<div class="link"><div class="grow"><div class="d">'+esc(l.label?port(l.label):L('Other link'))+'</div><div class="url">'+esc(l.url)+'</div></div><button class="small" data-u="'+esc(l.url)+'"'+(l.url===qrOf?' disabled':'')+'>'+L('QR code')+'</button></div>':'<div class="url">'+esc(l.url)+'</div>'}).join('')||'<div class="sub">'+(ez.phase==='asking'?L('Answer the administrator prompt on this computer. The address appears here after that.'):wait?L('Setting up the easy addresses. This takes a few seconds.'):L('No cable address yet; it appears here when the link comes up.'))+'</div>';
+if(s.name_url&&!wait)h+=many?'<div class="link"><div class="grow"><div class="d">'+L('The same by name, on any of them')+'</div><div class="url">'+esc(s.name_url)+'</div></div></div>':'<div class="url">'+esc(s.name_url)+'</div>';
 if(h!==renderShare.links){renderShare.links=h;$('surls').innerHTML=h;$('surls').querySelectorAll('button').forEach(function(b){b.onclick=function(){qrOf=b.dataset.u;renderShare()}})}
+var ps=(ez.problems||[]).map(function(p){return p.state==='network'?L('No easy address on "{0}": it is not a cable between two computers ({1}).',p.port,LM(p.why)):p.state==='taken'?L('No easy address on "{0}": this computer already uses all the ranges they come from.',p.port):L('No easy address on "{0}": {1}',p.port,LM(p.why))});
+if(ez.phase==='failed')ps.unshift(L('Easy addresses are not in use: {0}. To try again, turn the switch off and on.',LM(ez.error)));
+$('seasyst').textContent=ps.join(' ');$('seasyst').classList.toggle('hide',!ps.length);
 $('sfw').textContent=s.setup?L('The Windows firewall may block port {0}. If the address does not open, run this once in PowerShell: {1}',s.using,s.setup):'';$('sfw').classList.toggle('hide',!s.setup);
 var q=(ls.filter(function(l){return l.url===qrOf})[0]||{}).qr;
 $('sqrof').textContent=many&&q?L('QR code of {0}',qrOf):'';
@@ -378,6 +384,8 @@ $('sport').onchange=function(){share({port:sport()})};
 $('soff').onclick=function(){share({on:false})};
 $('sup').onchange=function(){share({uploads:$('sup').checked})};
 $('swk').onchange=function(){share({with_key:$('swk').checked})};
+// The addresses change, which cuts off who is connected.
+$('seasy').onchange=function(){var s=S.share||{},on=$('seasy').checked;if(s.on&&(s.active||[]).length&&!confirm(L('This changes the addresses and interrupts the transfers in progress. Go on?'))){$('seasy').checked=!on;return}share({easy:on})};
 $('sonex').onchange=function(){share({on_exist:$('sonex').value})};
 $('schange').onclick=function(){$('rchange').onclick()};
 function pickShare(folder){choose(folder).then(function(ps){if(ps.length)share({add:ps})}).catch(function(e){toast(e.message)})}

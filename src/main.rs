@@ -53,6 +53,11 @@ enum Cmd {
         /// Start receiving right away
         #[arg(long)]
         receive: bool,
+        /// A network port for "Easy addresses" to use, by its name in
+        /// `cablecopy interfaces`; may be repeated [default: every one with
+        /// a cable and no network]
+        #[arg(long, value_name = "NAME")]
+        dhcp_port: Vec<String>,
     },
     /// List network interfaces, flag Thunderbolt/USB4 links
     #[command(alias = "ifaces")]
@@ -262,6 +267,7 @@ fn main() {
         dir: None,
         no_browser: false,
         receive: false,
+        dhcp_port: vec![],
     });
     let r = match cmd {
         Cmd::App {
@@ -269,11 +275,13 @@ fn main() {
             dir,
             no_browser,
             receive,
+            dhcp_port,
         } => app::cmd_app(app::AppArgs {
             port,
             dir,
             no_browser,
             receive,
+            dhcp_ports: dhcp_port,
         }),
         Cmd::Interfaces { all } => cmd_interfaces(all),
         Cmd::Serve {

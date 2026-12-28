@@ -244,6 +244,44 @@ t_port() {
     until_ok 8 on b9 curl -fsS --max-time 2 http://169.254.9.1:50123/ || fail "chosen: $(cat "$T/a9/log4")"
     until_ok 5 grep -q '^      http://169.254.9.1:50123$' "$T/a9/log4" || fail "chosen: $(cat "$T/a9/log4")"
 }
+t_app() {
+    # "Easy addresses" in the app.
+    pc a10; pc b10; cable a10 b10; self a10 169.254.10.1; self b10 169.254.10.2
+    app() { on a10 "$BIN" app --no-browser --port 47000 --dir "$T/a10/files" --dhcp-port cable0 </dev/null >"$T/a10/app" 2>&1 & }
+    api() { # [settings]: change what is shared, or show it
+        local t; t=$(sed -n 's/.*#t=//p' "$T/a10/app")
+        on a10 curl -fsS --max-time 5 -H "X-Token: $t" ${1:+-d "$1"} "http://127.0.0.1:47000/api/$([ $# = 0 ] && echo state || echo share)"
+    }
+    shows() { api | grep -qF "$1"; }
+    page() { until_ok 8 on b10 curl -fsS --max-time 2 "http://$1/"; }
+    mkdir -p "$T/a10/files"; app
+    until_ok 8 shows '"easy":false' || fail "app: $(cat "$T/a10/app")"
+    api '{"on":true}' >/dev/null; page 169.254.10.1 || fail "usual address"
+    [ "$(addrs a10)" = 169.254.10.1/16 ] || fail "not off at first: $(addrs a10)"
+    api '{"easy":true}' >/dev/null; ask b10
+    until_ok 15 shows '"url":"http://192.168.67.1"' || fail "easy address: $(api)"
+    shows '"url":"http://169.254' && fail "two addresses for a cable: $(api)"
+    until_ok 5 shows '"phase":"on"' || fail "phase: $(api)"
+    page 192.168.67.1 || fail "page"
+    until_ok 5 shows '"label":"Ethernet: b10"' || fail "name: $(api)"
+    # Windows takes the other address away meanwhile, and gives it back.
+    ip -n $P-a10 addr del 169.254.10.1/16 dev cable0
+    api '{"easy":false}' >/dev/null
+    until_ok 4 clean a10 || fail "address left: $(addrs a10)"
+    until_ok 6 shows '"links":[]' || fail "an address that is gone: $(api)"
+    self a10 169.254.10.1
+    until_ok 8 shows '"url":"http://169.254.10.1"' || fail "usual address again: $(api)"
+    # b10 has given up its lease or will; it keeps its own address here.
+    until_ok 3 ip -n $P-b10 addr replace 169.254.10.2/16 dev cable0
+    page 169.254.10.1 || fail "usual page again"
+    # Off and on at once, then a crash and a new start: remembered.
+    api '{"easy":true}' >/dev/null; until_ok 15 has a10 192.168.67.1/30 || fail "on again: $(api)"
+    api '{"on":false}' >/dev/null; api '{"on":true}' >/dev/null
+    until_ok 15 shows '"url":"http://192.168.67.1"' || fail "started again: $(api)"
+    kill -9 $(pids a10 app); until_ok 4 hasnt a10 192.168.67.1/30 || fail "address left after a crash"
+    app; until_ok 8 shows '"easy":true' || fail "not remembered: $(api)"
+    [ "$(addrs a10)" = 169.254.10.1/16 ] || fail "set up before sharing: $(addrs a10)"
+}
 t_two_dhcp() {
     pc h4; pc l4; pc r4; cable h4 l4 cable1; cable h4 r4 cable2
     port='--dhcp-port cable1 --dhcp-port cable2' share h4; ask l4; ask r4
@@ -275,7 +313,7 @@ t_two_hosts_first() {
     said r5 'gave this one 172.16.67.2' 30 || fail "right: $(cat "$T/r5/log")"
 }
 
-[ $# -gt 1 ] && tests="${*:2}" || tests="plain crash router_there router_later clash both switch unplug two two_ipv4 two_names port two_dhcp two_hosts_first"
+[ $# -gt 1 ] && tests="${*:2}" || tests="plain crash router_there router_later clash both switch unplug two two_ipv4 two_names port app two_dhcp two_hosts_first"
 bad=0
 for t in $tests; do (t_$t && echo "ok $t" || { echo "FAILED $t"; exit 1; }) >"$T/$t.out" 2>&1 & pids="${pids:-} $!"; done
 for p in $pids; do wait "$p" || bad=1; done

@@ -55,7 +55,7 @@ up to a minute and differs between computers. With `--dhcp` this computer is
 other computer needs no cablecopy and no setup, only automatic addressing,
 which is the default. Tried on real cables from one Windows PC, with a Mac on
 USB4 and a Windows laptop on Ethernet at once; started on macOS and Linux only
-on virtual cables.
+on virtual cables. In [the app](app.md), it is the "Easy addresses" switch.
 
 - **Administrator rights.** cablecopy asks once at each start. A second
   process does the part that needs them and ends with sharing.

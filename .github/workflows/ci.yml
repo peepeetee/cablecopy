@@ -127,6 +127,32 @@ jobs:
           Wait-For 'addresses gone' { -not (Get-NetIPAddress 192.168.67.1, 172.16.67.1 -ErrorAction Ignore) }
           Wait-For 'firewall rules gone' { -not (Get-NetFirewallRule -DisplayName cablecopy-dhcp -ErrorAction Ignore) }
           Wait-For 'helper gone' { -not (Get-Process cablecopy -ErrorAction Ignore) }
+          # The same in the app: "Easy addresses", turned on while sharing.
+          Wait-For 'usual addresses again' { Get-NetIPAddress -InterfaceAlias 'vEthernet (cable)' -AddressFamily IPv4 -ErrorAction Ignore | Where-Object { $_.IPAddress -like '169.254.*' -and $_.AddressState -eq 'Preferred' } }
+          $a = Start-Process target\debug\cablecopy.exe -PassThru -RedirectStandardOutput app `
+            -ArgumentList 'app --no-browser --port 47000 --dhcp-port "vEthernet (cable)"'
+          Wait-For 'the app' { Select-String -Quiet '#t=' app }
+          $t = (Select-String '#t=(\w+)' app).Matches[0].Groups[1].Value
+          function Share($set) { Invoke-RestMethod http://127.0.0.1:47000/api/share -Method Post -Headers @{ 'X-Token' = $t } -Body $set }
+          function Urls { (Share '{}').links.url }
+          Share '{"on":true}' | Out-Null
+          Wait-For 'the usual address' { (Urls) -match '^http://169\.254\.' }
+          Share '{"easy":true}' | Out-Null
+          Wait-For 'the easy address, without a port' { (Urls) -contains 'http://192.168.67.1' }
+          Wait-For 'its page answers' { (Invoke-WebRequest http://192.168.67.1/ -SkipHttpErrorCheck).Content -match 'cablecopy' }
+          Share '{}' | ConvertTo-Json -Depth 5 | Select-String -NotMatch '"qr"'
+          Share '{"easy":false}' | Out-Null
+          Wait-For 'the easy address is gone' { -not (Get-NetIPAddress 192.168.67.1 -ErrorAction Ignore) }
+          Wait-For 'its firewall rules too' { -not (Get-NetFirewallRule -DisplayName cablecopy-dhcp -ErrorAction Ignore) }
+          Wait-For 'the usual page answers again' {
+            $ip = (Get-NetIPAddress -InterfaceAlias 'vEthernet (cable)' -AddressFamily IPv4 -ErrorAction Ignore | Where-Object IPAddress -like '169.254.*').IPAddress
+            $url = (Urls) | Where-Object { $ip -and $_ -like "http://${ip}*" }
+            $url -and (Invoke-WebRequest $url -SkipHttpErrorCheck -TimeoutSec 3).Content -match 'cablecopy'
+          }
+          Share '{"easy":true}' | Out-Null
+          Wait-For 'on again' { (Urls) -contains 'http://192.168.67.1' }
+          $a.Kill()
+          Wait-For 'all cleaned up' { -not (Get-NetIPAddress 192.168.67.1 -ErrorAction Ignore) -and -not (Get-Process cablecopy -ErrorAction Ignore) }
 
   release:
     name: release build (${{ matrix.name }})

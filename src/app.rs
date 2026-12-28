@@ -16,6 +16,7 @@
 
 use anyhow::{bail, Context, Result};
 use cablecopy::auth::{self, Auth, PeerRec};
+use cablecopy::cabledhcp::Status;
 use cablecopy::client::{self, Security, SendOptions, DEFAULT_STREAMS};
 use cablecopy::connect::{self, Target};
 use cablecopy::discovery::{self, Beacon};
@@ -27,13 +28,13 @@ use cablecopy::proto;
 use cablecopy::server::{OnExist, SenderOnExist, Server, ServerConfig, APP_VERSION};
 use cablecopy::util::{hostname, random_bytes, show_path};
 use cablecopy::web::{self, read_request, Req, Settings, Share, WebConfig, WebServer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
-use std::io::{self, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -77,6 +78,36 @@ pub struct AppConfig {
     pub pick_cmd: Vec<String>,
     /// A file dialog is closed after this long.
     pub pick_timeout: Duration,
+    /// Starts the part of "Easy addresses" that needs an administrator.
+    pub easy: EasyStart,
+    /// Where choices are kept between starts, if they are.
+    pub saved: Option<PathBuf>,
+}
+
+/// Returns when the user has answered the prompt; see
+/// [`crate::dhcpcli::connect`].
+type EasyStart = Arc<dyn Fn() -> Result<BufReader<TcpStream>> + Send + Sync>;
+
+/// Choices in the app that outlive it.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Saved {
+    easy_addresses: bool,
+}
+
+impl Saved {
+    fn load(from: Option<&Path>) -> Saved {
+        from.and_then(|p| fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn store(&self, to: &Path) -> io::Result<()> {
+        if let Some(d) = to.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::write(to, serde_json::to_vec_pretty(self)?)
+    }
 }
 
 /// A receiver heard on the network.
@@ -145,18 +176,22 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
     let stop = Arc::new(AtomicBool::new(false));
     let addrs: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
     let threads: Arc<Mutex<Vec<_>>> = Arc::default();
+    // Addresses this computer no longer has.
+    let gone: Arc<Mutex<HashSet<SocketAddr>>> = Arc::default();
     let start = {
         let (stop, addrs, handler) = (stop.clone(), addrs.clone(), handler.clone());
-        let threads = threads.clone();
+        let (threads, gone) = (threads.clone(), gone.clone());
         move |a: SocketAddr, ifindex: u32| -> io::Result<()> {
             let lns = connect::listen(a, ifindex)?;
             addrs.lock().unwrap().push(lns[0].local_addr()?);
             for ln in lns {
                 ln.set_nonblocking(true)?;
                 let (stop, handler, addrs) = (stop.clone(), handler.clone(), addrs.clone());
+                let gone = gone.clone();
                 let t = std::thread::spawn(move || {
                     let me = ln.local_addr().ok();
-                    while !stop.load(Ordering::SeqCst) {
+                    let left = || me.is_some_and(|a| gone.lock().unwrap().contains(&a));
+                    while !stop.load(Ordering::SeqCst) && !left() {
                         match ln.accept() {
                             Ok((s, _)) => {
                                 // Accepted sockets inherit non-blocking on BSDs.
@@ -208,6 +243,15 @@ fn listen(port: u16, bind: Option<&str>, handler: Handler) -> Result<Listeners> 
                 break;
             }
             let have = addrs2.lock().unwrap().clone();
+            // A listener does not survive its address on every system, so it
+            // is closed; if the address comes back, there is a new one.
+            if let Ok(all) = netif::list_raw() {
+                let here: HashSet<IpAddr> =
+                    all.iter().flat_map(|i| &i.addrs).map(|a| a.ip).collect();
+                let mut gone = gone.lock().unwrap();
+                gone.clear();
+                gone.extend(have.iter().filter(|a| !here.contains(&a.ip())));
+            }
             for (a, i) in netif::listen_addrs(&netif::candidates().unwrap_or_default(), port) {
                 if !have.iter().any(|h| same_place(h, &a)) {
                     let _ = start(a, i);
@@ -238,6 +282,9 @@ struct Sharing {
     setup_cmd: Option<String>,
     /// The same on port 80, if that could be bound.
     short: Option<Listeners>,
+    /// The firewall lets browsers in on port 80 without [`Easy`] too.
+    short_allowed: bool,
+    easy: Option<Easy>,
     /// This machine's mDNS name, once it is known to resolve to a link
     /// address here.
     mdns: Arc<Mutex<Option<String>>>,
@@ -254,6 +301,166 @@ struct ShareSet {
     on_exist: OnExist,
     /// None: the first free one of [`web::WEB_PORTS`].
     port: Option<u16>,
+    /// "Easy addresses": give each cable its own, as `web --dhcp` does.
+    easy: bool,
+}
+
+/// "Easy addresses" while sharing. They go away when this is dropped.
+struct Easy {
+    now: Arc<Mutex<EasyNow>>,
+}
+
+struct EasyNow {
+    /// To the helper; it ends when this is closed.
+    conn: Option<TcpStream>,
+    dropped: bool,
+    /// The prompt has been answered.
+    asked: bool,
+    /// Since when we wait for the helper's first words.
+    since: Instant,
+    heard: bool,
+    /// Why the usual addresses are used after all.
+    error: Option<String>,
+    /// What it last said about each port.
+    ports: BTreeMap<String, (Instant, Status)>,
+}
+
+impl Easy {
+    fn start(start: EasyStart, names: Arc<Neighbors>) -> Easy {
+        let now = Arc::new(Mutex::new(EasyNow {
+            conn: None,
+            dropped: false,
+            asked: false,
+            since: Instant::now(),
+            heard: false,
+            error: None,
+            ports: BTreeMap::new(),
+        }));
+        let n = now.clone();
+        std::thread::spawn(move || {
+            // The user may take a while to answer the prompt.
+            let got = start().and_then(|r| Ok((r.get_ref().try_clone()?, r)));
+            let mut r = {
+                let mut n = n.lock().unwrap();
+                (n.asked, n.since) = (true, Instant::now());
+                match got {
+                    // Turned off in the meantime: closing it ends the helper.
+                    Ok(_) if n.dropped => return,
+                    Ok((c, r)) => {
+                        n.conn = Some(c);
+                        r
+                    }
+                    Err(e) => {
+                        n.error = Some(format!("{e:#}"));
+                        return;
+                    }
+                }
+            };
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 0) {
+                if let Ok(s) = serde_json::from_str::<Status>(&line) {
+                    n.lock().unwrap().heard(s, &names);
+                }
+                line.clear();
+            }
+            let mut n = n.lock().unwrap();
+            n.ports.clear();
+            if !n.dropped && n.error.is_none() {
+                n.error = Some("it stopped unexpectedly".into());
+            }
+        });
+        Easy { now }
+    }
+
+    fn json(&self, have: &[SocketAddr]) -> Value {
+        self.now.lock().unwrap().json(have)
+    }
+
+    /// Our address on each port that has one from here.
+    fn given(&self) -> Vec<(IpAddr, String)> {
+        let n = self.now.lock().unwrap();
+        let given = n.ports.iter().filter_map(|(port, (_, s))| match s {
+            Status::Host { ip, .. } | Status::Client { ip, .. } => Some(((*ip).into(), port)),
+            _ => None,
+        });
+        given.map(|(ip, port)| (ip, port.clone())).collect()
+    }
+}
+
+impl Drop for Easy {
+    fn drop(&mut self) {
+        let mut n = self.now.lock().unwrap();
+        n.dropped = true;
+        if let Some(c) = n.conn.take() {
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+impl EasyNow {
+    fn heard(&mut self, s: Status, names: &Neighbors) {
+        self.heard = true;
+        let port = match &s {
+            Status::Looking { ports } => {
+                for p in ports {
+                    let one = Status::Looking { ports: vec![] };
+                    self.ports.insert(p.clone(), (Instant::now(), one));
+                }
+                return;
+            }
+            Status::Leased { ip, port, name } => {
+                if let Some(i) = netif::name_to_index(port) {
+                    names.learn(i, (*ip).into(), name.as_deref(), true);
+                }
+                return;
+            }
+            Status::NoLink => return self.ports.clear(),
+            Status::Failed { why } => {
+                self.error = Some(why.clone());
+                return;
+            }
+            Status::Host { port, .. }
+            | Status::Client { port, .. }
+            | Status::Network { port, .. }
+            | Status::NoAddress { port, .. }
+            | Status::PortFailed { port, .. } => port.clone(),
+        };
+        self.ports.insert(port, (Instant::now(), s));
+    }
+
+    /// `have`: where browsers can connect now.
+    fn json(&self, have: &[SocketAddr]) -> Value {
+        let within = |t: &Instant, s| t.elapsed() < Duration::from_secs(s);
+        let (mut ready, mut soon) = (false, !self.heard && within(&self.since, 40));
+        let mut problems = Vec::new();
+        for (port, (at, s)) in &self.ports {
+            match s {
+                Status::Looking { .. } => soon |= within(at, 40),
+                // We listen there a few seconds later.
+                Status::Host { ip, .. } | Status::Client { ip, .. } => {
+                    match have.iter().any(|a| a.ip() == *ip) {
+                        true => ready = true,
+                        false => soon |= within(at, 10),
+                    }
+                }
+                Status::Network { why, .. } => {
+                    problems.push(json!({"port": port, "state": "network", "why": why}))
+                }
+                Status::NoAddress { .. } => problems.push(json!({"port": port, "state": "taken"})),
+                Status::PortFailed { why, .. } => {
+                    problems.push(json!({"port": port, "state": "failed", "why": why}))
+                }
+                _ => {}
+            }
+        }
+        let phase = match () {
+            () if self.error.is_some() => "failed",
+            () if !self.asked => "asking",
+            () if soon && !ready => "looking",
+            () => "on",
+        };
+        json!({"phase": phase, "error": self.error, "problems": problems})
+    }
 }
 
 /// A pairing code shown here, waiting for the other machine.
@@ -478,6 +685,7 @@ struct ShareReq {
     on_exist: Option<String>,
     /// 0: automatic.
     port: Option<i64>,
+    easy: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -512,6 +720,7 @@ impl App {
             true => Neighbors::watch(),
             false => Arc::default(),
         };
+        let saved = Saved::load(cfg.saved.as_deref());
         Arc::new(App {
             names,
             cfg,
@@ -532,6 +741,7 @@ impl App {
                 with_key: false,
                 on_exist: OnExist::Rename,
                 port: None,
+                easy: saved.easy_addresses,
             }),
             next_share: AtomicU64::new(1),
             drops: Hub::default(),
@@ -1156,12 +1366,21 @@ impl App {
             let p = u16::try_from(p).map_err(|_| "the port must be a number from 1 to 65535")?;
             set.port = (p != 0).then_some(p);
         }
+        set.easy = q.easy.unwrap_or(set.easy);
         if q.on == Some(false) {
             if self.share.lock().unwrap().take().is_some() {
                 self.logln("stopped sharing via browser".into());
             }
         } else {
             self.share_apply(&set, q.on == Some(true))?;
+        }
+        if let Some(p) = self.cfg.saved.as_ref().filter(|_| set.easy != cur.easy) {
+            let saved = Saved {
+                easy_addresses: set.easy,
+            };
+            if let Err(e) = saved.store(p) {
+                self.logln(format!("could not save the settings: {e}"));
+            }
         }
         *cur = set;
         Ok(())
@@ -1187,7 +1406,10 @@ impl App {
                 (s.port, s.ls) = (port, ls);
                 self.logln(format!("sharing on port {port} now"));
             }
-            if !short_too(set.port) {
+            if set.easy != s.easy.is_some() {
+                s.easy = set.easy.then(|| self.easy_start());
+            }
+            if !short_too(set.port) || !(s.short_allowed || set.easy) {
                 s.short = None;
             } else if s.short.is_none() {
                 s.short = self.share_listen_short(&s.web);
@@ -1211,7 +1433,10 @@ impl App {
         .map_err(|e| e.to_string())?;
         w.set(first).map_err(|e| e.to_string())?;
         let (port, ls) = self.share_listen(&w, set.port)?;
-        let short = match short_too(set.port) {
+        let easy = set.easy.then(|| self.easy_start());
+        let short_allowed = crate::setup::short_port_allowed();
+        // The helper opens the firewall for every port.
+        let short = match short_too(set.port) && (short_allowed || set.easy) {
             true => self.share_listen_short(&w),
             false => None,
         };
@@ -1247,9 +1472,15 @@ impl App {
             port,
             setup_cmd: crate::setup::port_needs_setup(port),
             short,
+            short_allowed,
+            easy,
             mdns,
         });
         Ok(())
+    }
+
+    fn easy_start(&self) -> Easy {
+        Easy::start(self.cfg.easy.clone(), self.names.clone())
     }
 
     /// Listen for browsers on `port`, or on the first free one.
@@ -1276,7 +1507,7 @@ impl App {
 
     /// Port 80 too, for an address without a port, where it is free.
     fn share_listen_short(&self, w: &Arc<WebServer>) -> Option<Listeners> {
-        if self.cfg.bind.is_some() || !crate::setup::short_port_allowed() {
+        if self.cfg.bind.is_some() {
             return None;
         }
         let w = w.clone();
@@ -1304,7 +1535,7 @@ impl App {
         let mut out = json!({
             "on": false, "items": items, "dir": dir, "uploads": set.uploads,
             "with_key": set.with_key, "on_exist": set.on_exist.as_str(),
-            "port": set.port.unwrap_or(0),
+            "port": set.port.unwrap_or(0), "easy": set.easy,
         });
         let sh = self.share.lock().unwrap();
         let Some(s) = sh.as_ref() else {
@@ -1316,9 +1547,30 @@ impl App {
         let cables = self.names.cables();
         let v4: Vec<SocketAddr> = s.ls.addrs().into_iter().filter(|a| a.is_ipv4()).collect();
         let best = crate::webcli::best_addrs(&cables, v4.iter().map(|a| a.ip()).collect());
-        let v4: Vec<SocketAddr> = v4.into_iter().filter(|a| best.contains(&a.ip())).collect();
+        // `cables` is a few seconds old and may not have those of the helper.
+        let mut given = s.easy.as_ref().map(Easy::given).unwrap_or_default();
+        given.retain(|(ip, _)| v4.iter().any(|a| a.ip() == *ip));
+        let port_of = |ip: IpAddr| {
+            let by_addr = |c: &&netif::Iface| c.addrs.iter().any(|x| x.ip == ip);
+            let named = given.iter().find(|g| g.0 == ip).map(|g| &g.1);
+            cables
+                .iter()
+                .find(|c| named.map_or_else(|| by_addr(c), |n| c.name == *n))
+        };
+        let replaced = |ip: IpAddr| {
+            netif::is_link_local4(&ip)
+                && port_of(ip).is_some_and(|c| given.iter().any(|g| g.1 == c.name))
+        };
+        let v4: Vec<SocketAddr> = v4
+            .into_iter()
+            .filter(|a| best.contains(&a.ip()) && !replaced(a.ip()))
+            .collect();
         let short = s.short.as_ref().map(|l| l.addrs()).unwrap_or_default();
-        let port_at = |a: &SocketAddr| match short.iter().any(|x| x.ip() == a.ip()) {
+        // Without the rule of `setup`, only the cables of the helper are open.
+        let open = |a: &SocketAddr| s.easy.is_some() && !netif::is_link_local4(&a.ip());
+        let on_short =
+            |a: &SocketAddr| (s.short_allowed || open(a)) && short.iter().any(|x| x.ip() == a.ip());
+        let port_at = |a: &SocketAddr| match on_short(a) {
             true => web::SHORT_PORT,
             false => a.port(),
         };
@@ -1340,10 +1592,7 @@ impl App {
         let links: Vec<Value> = v4
             .iter()
             .map(|a| {
-                let on = cables
-                    .iter()
-                    .find(|c| c.addrs.iter().any(|x| x.ip == a.ip()))
-                    .and_then(|c| labels.iter().find(|l| l.ifindex == c.index));
+                let on = port_of(a.ip()).and_then(|c| labels.iter().find(|l| l.ifindex == c.index));
                 json!({
                     "label": on.map(Cable::label),
                     "url": crate::webcli::url(a.ip(), port_at(a)),
@@ -1376,8 +1625,9 @@ impl App {
             })
             .collect();
         // Nothing to say while port 80 serves every cable.
-        let blocked = v4.iter().any(|a| port_at(a) == s.port);
+        let blocked = v4.iter().any(|a| port_at(a) == s.port && !open(a));
         out["on"] = true.into();
+        out["easy_now"] = json!(s.easy.as_ref().map(|e| e.json(&v4)));
         out["using"] = json!(s.port);
         out["setup"] = json!(s.setup_cmd.as_ref().filter(|_| blocked));
         out["key"] = json!(asks.then_some(key));
@@ -1795,9 +2045,15 @@ pub struct AppArgs {
     pub dir: Option<PathBuf>,
     pub no_browser: bool,
     pub receive: bool,
+    /// For "Easy addresses"; empty: every cable.
+    pub dhcp_ports: Vec<String>,
 }
 
 pub fn cmd_app(a: AppArgs) -> Result<()> {
+    let wish = crate::dhcpcli::Wish {
+        address: None,
+        ports: a.dhcp_ports,
+    };
     let exe = std::env::current_exe().ok();
     let app = App::new(AppConfig {
         port: a.port,
@@ -1814,6 +2070,8 @@ pub fn cmd_app(a: AppArgs) -> Result<()> {
         apps: exe.as_ref().map(|e| web::find_apps(e)).unwrap_or_default(),
         pick_cmd: vec![],
         pick_timeout: PICK_TIMEOUT,
+        easy: Arc::new(move || crate::dhcpcli::connect(&wish, true)),
+        saved: Some(auth::config_dir().join("app.json")),
     });
     let url = app.start()?;
     if a.receive {
@@ -1873,6 +2131,8 @@ mod tests {
             apps: vec![],
             pick_cmd: vec![],
             pick_timeout: PICK_TIMEOUT,
+            easy: Arc::new(|| bail!("no helper in tests")),
+            saved: None,
         };
         f(&mut cfg);
         let a = App::new(cfg);
@@ -2374,6 +2634,123 @@ mod tests {
         assert_eq!(t.api("POST", "/api/share", json!({"port": taken})).0, 400);
         assert_eq!(t.state()["share"]["urls"][0], url(mine));
         assert_eq!(set(json!({"port": 0}))["urls"][0], url(next));
+    }
+
+    /// The app's end and the end of a helper that the test plays.
+    type Helper = Arc<Mutex<mpsc::Receiver<Result<BufReader<TcpStream>>>>>;
+
+    #[test]
+    fn easy_addresses() {
+        let (answer, prompts) = mpsc::channel();
+        let prompts: Helper = Arc::new(Mutex::new(prompts));
+        let tmp = TempDir::new().unwrap();
+        let saved = tmp.path().join("cfg").join("app.json");
+        let (p, s) = (prompts.clone(), saved.clone());
+        let t = app_with(move |c| {
+            c.easy = Arc::new(move || p.lock().unwrap().recv()?);
+            c.saved = Some(s);
+        });
+        let set = |v: Value| t.ok("POST", "/api/share", v);
+        let wait = |what: &str, ok: &dyn Fn(&Value) -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let e = t.state()["share"]["easy_now"].clone();
+                if ok(&e) {
+                    return e;
+                }
+                assert!(Instant::now() < until, "{what}: {e}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let phase = |p: &'static str| wait(p, &move |e| e["phase"] == p);
+        // The user says yes; returns the helper's end.
+        let approve = || {
+            let ln = TcpListener::bind("127.0.0.1:0").unwrap();
+            let ours = TcpStream::connect(ln.local_addr().unwrap()).unwrap();
+            answer.send(Ok(BufReader::new(ours))).unwrap();
+            let h = ln.accept().unwrap().0;
+            h.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            h
+        };
+        let say = |mut h: &TcpStream, s: Status| {
+            let line = serde_json::to_string(&s).unwrap() + "\n";
+            h.write_all(line.as_bytes()).unwrap();
+        };
+        // The helper ends when its connection does.
+        let ended = |mut h: TcpStream| matches!(h.read(&mut [0; 8]), Ok(0));
+        let port = || "Ethernet 2".to_string();
+
+        // Off at first: sharing asks for nothing.
+        let s = set(json!({"on": true}));
+        assert_eq!((&s["easy"], &s["easy_now"]), (&json!(false), &Value::Null));
+        assert!(!saved.exists());
+
+        // On while sharing: the page stays up while the prompt is open.
+        set(json!({"easy": true}));
+        phase("asking");
+        let h = approve();
+        phase("looking");
+        say(
+            &h,
+            Status::Looking {
+                ports: vec![port()],
+            },
+        );
+        let ip = "127.0.0.1".parse().unwrap();
+        say(&h, Status::Host { ip, port: port() });
+        phase("on");
+        // Listed under its own address, once.
+        assert_eq!(t.state()["share"]["links"].as_array().unwrap().len(), 1);
+        let why = "a DHCP server (10.9.0.1) is already there".to_string();
+        say(&h, Status::Network { port: port(), why });
+        let e = wait("network", &|e| e["problems"][0]["state"] == "network");
+        assert_eq!(e["problems"][0]["port"], "Ethernet 2");
+        // Another setting does not ask again.
+        set(json!({"with_key": true}));
+        phase("on");
+
+        // Stopping ends the helper, and so does the switch.
+        set(json!({"on": false}));
+        assert!(ended(h));
+        assert_eq!(set(json!({"on": true}))["easy"], true);
+        let h = approve();
+        phase("looking");
+        assert_eq!(set(json!({"easy": false}))["easy_now"], Value::Null);
+        assert!(ended(h));
+
+        // Approved only after it was turned off again.
+        set(json!({"easy": true}));
+        phase("asking");
+        set(json!({"easy": false}));
+        assert!(ended(approve()));
+
+        // Declined: sharing goes on, and the choice stays.
+        set(json!({"easy": true}));
+        answer.send(Err(anyhow::anyhow!("declined"))).unwrap();
+        assert_eq!(phase("failed")["error"], "declined");
+        let s = t.state()["share"].clone();
+        assert_eq!((&s["on"], &s["easy"]), (&json!(true), &json!(true)));
+        assert!(share_get(&s, "/", "").0.starts_with("HTTP/1.1 303"));
+
+        // A helper that dies is told.
+        set(json!({"easy": false}));
+        set(json!({"easy": true}));
+        drop(approve());
+        assert!(phase("failed")["error"]
+            .as_str()
+            .unwrap()
+            .contains("unexpectedly"));
+
+        // The next start of the app remembers.
+        let easy = |f: &Path| {
+            let f = f.to_path_buf();
+            app_with(|c| c.saved = Some(f)).state()["share"]["easy"].clone()
+        };
+        assert_eq!(easy(&saved), true);
+        set(json!({"easy": false}));
+        assert_eq!(easy(&saved), false);
+        fs::write(&saved, "not json").unwrap();
+        assert_eq!(easy(&saved), false);
     }
 
     /// GET from the share page, with its key; (head, body).

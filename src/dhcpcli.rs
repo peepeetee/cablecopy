@@ -4,7 +4,7 @@
 
 use crate::logln;
 use crate::setup::{applescript_quote, ps_quote, sh_quote};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use cablecopy::cabledhcp::{self, Status};
 use cablecopy::dhcp::{self, HOST_IPS};
 use cablecopy::util::random_bytes;
@@ -15,6 +15,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// What the user asked for with `--dhcp`.
+#[derive(Default)]
 pub struct Wish {
     pub address: Option<Ipv4Addr>,
     pub ports: Vec<String>,
@@ -87,7 +88,8 @@ fn open_script(exe: &str, port: &str, chose: Option<Ipv4Addr>) -> String {
 
 /// Start this program again with administrator rights, and return without
 /// waiting for it to end. The error says when that was refused.
-fn launch(args: &[String]) -> Result<()> {
+/// `app`: from the app, where nobody looks at the terminal.
+fn launch(args: &[String], app: bool) -> Result<()> {
     let exe = std::env::current_exe()?.display().to_string();
     if cfg!(windows) {
         let list = args
@@ -101,7 +103,16 @@ fn launch(args: &[String]) -> Result<()> {
              catch {{ Write-Output $_.Exception.Message; exit 1 }}",
             ps_quote(&exe),
             ps_quote(&list)
-        ))?;
+        ))
+        .map_err(|e| {
+            // The last line is what Windows said.
+            let e = e.to_string();
+            let why = e.lines().map(str::trim).rfind(|l| !l.is_empty());
+            anyhow!(
+                "the administrator prompt was declined or did not work: {}",
+                why.unwrap_or_default()
+            )
+        })?;
         return Ok(());
     }
     let line = std::iter::once(&exe)
@@ -114,6 +125,8 @@ fn launch(args: &[String]) -> Result<()> {
     let line = format!("{line} </dev/null >/dev/null 2>&1 &");
     let graphical =
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let pkexec = graphical && crate::setup::have("pkexec");
+    let terminal = crate::setup::have("sudo") && std::io::stdin().is_terminal();
     let (prog, args): (&str, Vec<String>) = if crate::setup::unsafe_geteuid() == 0 {
         ("sh", vec!["-c".into(), line])
     } else if cfg!(target_os = "macos") {
@@ -126,10 +139,10 @@ fn launch(args: &[String]) -> Result<()> {
             )
         );
         ("osascript", vec!["-e".into(), script])
-    } else if crate::setup::have("sudo") && std::io::stdin().is_terminal() {
+    } else if terminal && !(app && pkexec) {
         println!("asking for administrator rights (sudo), to set up the port...");
         ("sudo", vec!["sh".into(), "-c".into(), line])
-    } else if graphical && crate::setup::have("pkexec") {
+    } else if pkexec {
         println!("asking for administrator rights (pkexec), to set up the port...");
         ("pkexec", vec!["sh".into(), "-c".into(), line])
     } else {
@@ -214,14 +227,9 @@ fn describe(s: &Status, wish: Option<Ipv4Addr>) -> String {
     }
 }
 
-/// Start giving out addresses. Returns once it is clear how that went (or
-/// that there is no cable yet); later changes are logged. False: it is not
-/// running, and `web` goes on with 169.254 addresses. `connected` hears of
-/// each computer that took an address: the port, the address, its name.
-pub fn start(
-    wish: Wish,
-    connected: impl Fn(&str, Ipv4Addr, Option<&str>) + Send + 'static,
-) -> Result<bool> {
+/// Start the helper and wait for it: a [`Status`] on each line it sends. It
+/// gives out addresses until the connection is closed.
+pub fn connect(wish: &Wish, app: bool) -> Result<BufReader<TcpStream>> {
     let ln = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let token: String = random_bytes::<16>()
         .iter()
@@ -240,8 +248,19 @@ pub fn start(
     for p in &wish.ports {
         args.extend(["--port".into(), p.clone()]);
     }
-    launch(&args)?;
-    let mut r = accept(&ln, &token, Duration::from_secs(20))?;
+    launch(&args, app)?;
+    accept(&ln, &token, Duration::from_secs(20))
+}
+
+/// Start giving out addresses. Returns once it is clear how that went (or
+/// that there is no cable yet); later changes are logged. False: it is not
+/// running, and `web` goes on with 169.254 addresses. `connected` hears of
+/// each computer that took an address: the port, the address, its name.
+pub fn start(
+    wish: Wish,
+    connected: impl Fn(&str, Ipv4Addr, Option<&str>) + Send + 'static,
+) -> Result<bool> {
+    let mut r = connect(&wish, false)?;
     let (tx, rx) = mpsc::channel::<Status>();
     let chose = wish.address;
     std::thread::spawn(move || {

@@ -1023,6 +1023,21 @@ fn paste_command_fetches_a_folder() {
     } else {
         assert!(n.starts_with("Downloaded to "), "{n}");
     }
+    #[cfg(windows)]
+    {
+        // An error is said in two lines, not with the whole script.
+        let r = Conn::new(&f.addr).req("GET", &format!("/ps?here&k={}", f.key), &[], b"");
+        let s = String::from_utf8(r.body).unwrap();
+        let p = out.path().join("s.ps1");
+        fs::write(&p, s.replace(&f.key, "wrong")).unwrap();
+        let o = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!("iex (Get-Content -Raw '{}')", p.display()))
+            .output()
+            .unwrap();
+        let s = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+        assert!(s.contains("Stopped: ") && !s.contains("AddScript"), "{s}");
+    }
     // Saved into the folder chosen, not where the terminal is.
     #[cfg(unix)]
     {

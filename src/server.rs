@@ -828,6 +828,11 @@ impl Server {
         ss.values().map(|s| s.bytes.load(Ordering::Relaxed)).sum()
     }
 
+    /// Transfers being received.
+    pub fn running(&self) -> usize {
+        self.sessions.lock().unwrap().len()
+    }
+
     /// The staging folder for incoming files.
     pub fn stage_dir(&self) -> &Path {
         &self.stage

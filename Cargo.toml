@@ -1,6 +1,6 @@
 [package]
 name = "cablecopy"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Fast file transfer between two computers joined by one cable: USB4 / Thunderbolt or direct Ethernet (macOS, Windows, Linux)"

@@ -885,10 +885,8 @@ fn resume_takes_over_stale_session() {
     o.chunk_size = 1 << 20;
     assert!(client::send(&o, std::slice::from_ref(&tree)).is_err());
     std::thread::sleep(Duration::from_millis(300));
-    assert!(
-        stage_files(&srv, "json").is_empty(),
-        "stale session already ended"
-    );
+    // Not judged by its saved state: a slow transfer saves that as it runs.
+    assert_eq!(srv.running(), 1, "stale session already ended");
 
     let mut o = SendOptions::new(&addr);
     o.chunk_size = 1 << 20;

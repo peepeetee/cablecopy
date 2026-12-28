@@ -58,11 +58,6 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The PowerShell script that does the Windows work (run elevated).
-/// `metric_ifs`: USB4 interfaces whose IPv4 interface metric is set to 1
-/// because another interface (Tailscale, a VPN) claims 169.254.0.0/16 with
-/// a better metric, which keeps browsers and other programs that cannot pin
-/// their sockets from reaching the peer.
 /// Whether an address without a port works: Windows needs the rule that
 /// `setup` adds for port 80 (and this program's path). Elsewhere binding
 /// the port is the only question.
@@ -85,6 +80,11 @@ pub fn short_port_allowed() -> bool {
         })
 }
 
+/// The PowerShell script that does the Windows work (run elevated).
+/// `metric_ifs`: USB4 interfaces whose IPv4 interface metric is set to 1
+/// because another interface (Tailscale, a VPN) claims 169.254.0.0/16 with
+/// a better metric, which keeps browsers and other programs that cannot pin
+/// their sockets from reaching the peer.
 pub fn windows_script(port: u16, exe: &str, undo: bool, metric_ifs: &[u32]) -> String {
     let udp = crate::discovery_port(port);
     let mut s = String::from("$ErrorActionPreference = 'Continue'\n");

@@ -1,10 +1,12 @@
 # Changes
 
-## Unreleased
+## v0.4.0
 
 - Share page: an address that is easy to type, such as `http://169.254.10.1`. No `?k=` part, and no port where port 80 can be used. On Windows, run `cablecopy setup` once for that.
 - Share page: no key on a direct cable. `cablecopy web --with-key` asks for one. Other networks (`--any`, `--bind`, a port with a routable address) always ask. The app's "Share via browser" does the same.
 - The key is now 4 digits (was 6 letters and digits) and stops working after 10 different wrong tries.
+- A test that depended on timing no longer fails on slow machines.
+- No protocol change: v0.4.0 works with v0.3.x and v0.2.x machines.
 
 ## v0.3.1
 

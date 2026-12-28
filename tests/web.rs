@@ -953,29 +953,61 @@ fn paste_command_fetches_a_folder() {
     fs::write(src.join("deeper/ファイル '1' [2] & 50%.txt"), b"name").unwrap();
     fs::create_dir(src.join("nothing")).unwrap();
     let out = tempfile::TempDir::new().unwrap();
-    let run = || {
+    // The commands as the page has them. `pick`: the folder window's answer
+    // (Some("") is Cancel), None saves where the terminal is.
+    let js = include_str!("../src/web/share.js");
+    let js_str = |start: &str| {
+        let l = js.lines().find_map(|l| l.trim().strip_prefix(start));
+        let l = l.unwrap().trim_end_matches([',', ';']);
+        serde_json::from_str::<String>(l).unwrap()
+    };
+    let bin = f.dir.path().join("bin");
+    let run_in = |cwd: &std::path::Path, pick: Option<&std::path::Path>| {
         let mut c = if cfg!(windows) {
-            let js = include_str!("../src/web/share.js");
-            let cmd = js.lines().find_map(|l| l.strip_prefix("var PS = \""));
-            let cmd = cmd.unwrap().strip_suffix("\";").unwrap();
-            let cmd = cmd
+            // The window itself cannot be answered here, only what follows it.
+            let d = match pick {
+                Some(p) => format!("$d='{}';", p.display()),
+                None => js_str("var PSHERE = "),
+            };
+            let cmd = js_str("var PS = ")
                 .replace("{ORIGIN}", &format!("http://{}", f.addr))
-                .replace("{PATH}", "/share/sub")
+                .replace("{LIST}", &format!("/api/files/share/sub?k={}", f.key))
                 .replace("{KEY}", &format!("?k={}", f.key));
             let mut c = std::process::Command::new("powershell");
-            c.args(["-NoProfile", "-Command", &cmd]);
+            c.args(["-NoProfile", "-Command", &(d + &cmd)]);
             c
         } else {
             let url = format!("http://{}/t/share/sub?k={}", f.addr, f.key);
+            let mut cmd = format!("curl -f '{url}' | tar -xf -");
             let mut c = std::process::Command::new("sh");
-            c.arg("-c").arg(format!("curl -f '{url}' | tar -xf -"));
+            if let Some(p) = pick {
+                let mac = cfg!(target_os = "macos");
+                let (os, tool) = if mac {
+                    ("mac: ", "osascript")
+                } else {
+                    ("linux: ", "zenity")
+                };
+                cmd = js_str(os).replace("{TITLE}", "Choose") + &cmd + " -C \"$d\"";
+                // Stands in for the system's folder window.
+                fs::create_dir_all(&bin).unwrap();
+                let fake = format!("#!/bin/sh\n[ -n '{0}' ] && echo '{0}'\n", p.display());
+                fs::write(bin.join(tool), fake).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let x = fs::Permissions::from_mode(0o755);
+                    fs::set_permissions(bin.join(tool), x).unwrap();
+                }
+                let path = std::env::var("PATH").unwrap();
+                c.env("PATH", format!("{}:{path}", bin.display()));
+            }
+            c.arg("-c").arg(cmd);
             c
         };
-        let o = c
-            .current_dir(out.path())
-            .env("NO_PROXY", "*")
-            .output()
-            .unwrap();
+        c.current_dir(cwd).env("NO_PROXY", "*").output().unwrap()
+    };
+    let run = || {
+        let o = run_in(out.path(), None);
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(o.status.success(), "{err}");
         assert!(!cfg!(windows) || err.is_empty(), "{err}");
@@ -1002,6 +1034,17 @@ fn paste_command_fetches_a_folder() {
     if cfg!(windows) {
         assert_eq!((n, again), (4, 1), "files fetched");
     }
+    // Saved into the folder chosen, not where the terminal is.
+    let cwd = tempfile::TempDir::new().unwrap();
+    let to = cwd.path().join("my place");
+    fs::create_dir(&to).unwrap();
+    let o = run_in(cwd.path(), Some(&to));
+    assert!(o.status.success(), "{o:?}");
+    assert!(to.join("sub/deeper/r.bin").is_file());
+    assert!(!cwd.path().join("sub").exists());
+    // Cancel: nothing is downloaded.
+    run_in(cwd.path(), Some(std::path::Path::new("")));
+    assert_eq!(fs::read_dir(cwd.path()).unwrap().count(), 1);
     let mut c = Conn::new(&f.addr);
     let cookie = login(&mut c, &f.key);
     let ck = [("Cookie", cookie.as_str())];
@@ -1011,6 +1054,25 @@ fn paste_command_fetches_a_folder() {
         l.iter().any(|x| x["u"] == "/f/share/sub/%C3%BC%20x.txt"),
         "{l:?}"
     );
+    // Some of a folder, or of the shares.
+    let l = json(&c.req("GET", "/api/files/share?n=big.bin&n=sub", &ck, b""));
+    let l = l["files"].as_array().unwrap();
+    assert!(l.iter().any(|x| x["u"] == "/f/share/big.bin"), "{l:?}");
+    assert!(
+        l.iter()
+            .any(|x| x["n"] == "sub/zero" && x["u"] == "/f/share/sub/zero"),
+        "{l:?}"
+    );
+    let l = json(&c.req("GET", "/api/files?n=share", &ck, b""));
+    let l = l["files"].as_array().unwrap();
+    assert!(l.iter().any(|x| x["u"] == "/f/share/sub/zero"), "{l:?}");
+    let r = c.req("GET", "/z/share/sub?n=zero&n=deeper", &ck, b"");
+    assert_eq!(r.code, 200);
+    assert!(r.h("content-disposition").unwrap().contains("(2 items)"));
+    for bad in ["nope", "..", "deeper%2Fr.bin", ""] {
+        let r = c.req("GET", &format!("/t/share/sub?n={bad}"), &ck, b"");
+        assert_eq!(r.code, 404, "{bad}");
+    }
     assert_eq!(c.req("GET", "/t/share/nope", &ck, b"").code, 404);
     assert_eq!(c.req("GET", "/t/share/sub", &[], b"").code, 401);
 }

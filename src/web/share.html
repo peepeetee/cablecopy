@@ -24,6 +24,11 @@
 </header>
 
 <main class="wrap" id="main">
+  <section id="dl" class="card dl" aria-labelledby="dlt" hidden>
+    <h2 id="dlt"></h2>
+    <div id="dlbox"></div>
+  </section>
+
   <section class="card files-card" aria-labelledby="fh">
     <h2 id="fh" class="sr-only">Shared files</h2>
     <div class="toolbar">
@@ -41,16 +46,7 @@
             <option value="size-d">Largest first</option><option value="size">Smallest first</option>
           </select>
         </label>
-        <a id="all" class="btn primary" href="/all.zip">
-          <svg aria-hidden="true"><use href="#i-download"/></svg><span>Download all (.zip)</span>
-        </a>
       </div>
-    </div>
-    <div id="ways" class="ways" hidden>
-      <p><b>Copy-paste command</b> <span class="small muted">Everything here, with its subfolders, no .zip. <span id="wayhow"></span></span></p>
-      <div class="cmd"><code id="waycmd" class="one" tabindex="0"></code><button id="waycopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
-      <p class="way2"><button id="wayfiles" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Files one by one</span></button>
-        <span class="small muted">All files go to your downloads folder, without the subfolders.</span></p>
     </div>
     <div class="tablewrap">
       <table class="files" aria-describedby="summary">
@@ -72,8 +68,7 @@
 
   <div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
     <span id="selinfo"></span>
-    <button id="selzip" class="btn primary" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Download .zip</span></button>
-    <button id="selraw" class="btn" type="button">Files one by one</button>
+    <button id="seldl" class="btn primary" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
     <button id="selclear" class="btn" type="button">Clear</button>
   </div>
 
@@ -148,16 +143,12 @@
     this link (the USB4 cable or the same local network as this address); phones usually are not.</p>
 </dialog>
 
-<dialog id="raw" class="raw" aria-labelledby="rawt">
+<dialog id="dld" class="dld" aria-labelledby="dldt">
   <div class="pv-head">
-    <b id="rawt"></b>
-    <button id="rawx" class="btn icon" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    <b id="dldt"></b>
+    <button id="dldx" class="btn icon" type="button" aria-label="Close"><svg aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
-  <p><b>With its subfolders.</b> <span id="rawhow"></span></p>
-  <div class="cmd"><code id="rawcmd" tabindex="0"></code><button id="rawcopy" class="btn small" type="button"><svg aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button></div>
-  <p class="small muted">It saves into the folder the terminal is in and replaces files of the same name there. <span id="rawagain"></span><span id="rawkey" hidden> The command includes the access key.</span></p>
-  <p><b>Files one by one.</b> All files land in your downloads folder, without the subfolders. The browser may ask to allow several downloads.</p>
-  <p><button id="rawgo" class="btn" type="button"><svg aria-hidden="true"><use href="#i-download"/></svg><span></span></button></p>
+  <div id="dldbox" class="dl"></div>
 </dialog>
 
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>

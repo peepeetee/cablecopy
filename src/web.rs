@@ -1154,16 +1154,20 @@ impl WebServer {
                     let rest = &segs[2..];
                     self.api_ls(w, &ctx, (!rest.is_empty()).then_some(rest))
                 }
-                Some("files") => self.api_files(w, &ctx, &segs[2..]),
+                Some("files") => self.api_files(req, w, &ctx, &segs[2..]),
                 Some("upload") => self.upload_status(req, w, &ctx),
                 _ => self.text(w, &ctx, 404, "not found"),
             },
             ("GET" | "HEAD", "qr.svg") => self.qr(req, w, &ctx),
             ("POST", "zip") => self.zip_selection(req, r, w, &mut ctx),
-            ("GET" | "HEAD", "z") => self.send_archive(w, &ctx, Some(&segs[1..]), Archive::Zip),
-            ("GET" | "HEAD", "all.zip") => self.send_archive(w, &ctx, None, Archive::Zip),
-            ("GET" | "HEAD", "t") => self.send_archive(w, &ctx, Some(&segs[1..]), Archive::Tar),
-            ("GET" | "HEAD", "all.tar") => self.send_archive(w, &ctx, None, Archive::Tar),
+            ("GET" | "HEAD", "z") => {
+                self.send_archive(req, w, &ctx, Some(&segs[1..]), Archive::Zip)
+            }
+            ("GET" | "HEAD", "all.zip") => self.send_archive(req, w, &ctx, None, Archive::Zip),
+            ("GET" | "HEAD", "t") => {
+                self.send_archive(req, w, &ctx, Some(&segs[1..]), Archive::Tar)
+            }
+            ("GET" | "HEAD", "all.tar") => self.send_archive(req, w, &ctx, None, Archive::Tar),
             ("GET" | "HEAD", "get") => {
                 let want = segs.get(1).map(String::as_str).unwrap_or("");
                 match self.apps.iter().find(|(n, _)| n == want) {
@@ -1456,8 +1460,21 @@ impl WebServer {
     }
 
     /// Archive entries of a shared file or folder, or of all shares, and
-    /// a name for it.
-    fn entries(&self, segs: Option<&[String]>) -> Option<io::Result<(Vec<ZipEntry>, String)>> {
+    /// a name for it. With `?n=NAME`, once or more: only these in it.
+    fn entries(
+        &self,
+        req: &Req,
+        segs: Option<&[String]>,
+    ) -> Option<io::Result<(Vec<ZipEntry>, String)>> {
+        let names: Vec<String> = req
+            .query
+            .iter()
+            .filter(|(k, _)| k == "n")
+            .map(|(_, v)| v.clone())
+            .collect();
+        if !names.is_empty() {
+            return self.picked(segs.unwrap_or(&[]), names);
+        }
         let mut out = Vec::new();
         let (r, name) = match segs {
             Some(s) => {
@@ -1474,15 +1491,52 @@ impl WebServer {
         Some(r.map(|()| (out, name)))
     }
 
+    /// The same for some of what is in a folder (or of the shares).
+    fn picked(
+        &self,
+        base: &[String],
+        mut names: Vec<String>,
+    ) -> Option<io::Result<(Vec<ZipEntry>, String)>> {
+        names.sort();
+        names.dedup();
+        let mut out = Vec::new();
+        for n in &names {
+            if n.contains(['/', '\\']) {
+                return None;
+            }
+            let segs = [base, std::slice::from_ref(n)].concat();
+            let (node, _) = self.resolve(&segs).ok()?;
+            if let Err(e) = node_zip_entries(&node, n, &mut out) {
+                return Some(Err(e));
+            }
+        }
+        let name = match &names[..] {
+            [n] => n.clone(),
+            _ => {
+                let from = base.last().unwrap_or(&self.host);
+                format!("{from} ({} items)", names.len())
+            }
+        };
+        Some(Ok((out, name)))
+    }
+
     /// `GET /api/files/ROOT/SUB...`: everything in a folder, however deep,
     /// a folder before what is in it: its name from this folder on, and
     /// for files the address, size and time.
-    fn api_files(&self, w: &mut TcpStream, ctx: &Ctx, segs: &[String]) -> io::Result<bool> {
+    fn api_files(
+        &self,
+        req: &Req,
+        w: &mut TcpStream,
+        ctx: &Ctx,
+        segs: &[String],
+    ) -> io::Result<bool> {
+        let some = req.query.iter().any(|(k, _)| k == "n");
         let up = match segs.split_last() {
+            Some(_) if some => segs.iter().map(|s| format!("{s}/")).collect::<String>(),
             Some((_, up)) => up.iter().map(|s| format!("{s}/")).collect::<String>(),
             None => String::new(),
         };
-        let list = match self.entries((!segs.is_empty()).then_some(segs)) {
+        let list = match self.entries(req, (!segs.is_empty()).then_some(segs)) {
             None => return self.text(w, ctx, 404, "not found"),
             Some(Err(e)) => return self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
             Some(Ok((es, _))) => es,
@@ -1515,12 +1569,13 @@ impl WebServer {
 
     fn send_archive(
         &self,
+        req: &Req,
         w: &mut TcpStream,
         ctx: &Ctx,
         segs: Option<&[String]>,
         kind: Archive,
     ) -> io::Result<bool> {
-        match self.entries(segs) {
+        match self.entries(req, segs) {
             None => self.text(w, ctx, 404, "not found"),
             Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
             Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, kind),
@@ -2279,32 +2334,14 @@ impl WebServer {
                 _ => {}
             }
         }
-        names.sort();
-        names.dedup();
         if names.is_empty() {
             return self.text(w, ctx, 400, "nothing selected");
         }
-        let mut entries = Vec::new();
-        for n in &names {
-            let mut segs = base.clone();
-            segs.push(n.clone());
-            if n.contains(['/', '\\']) {
-                return self.text(w, ctx, 404, "not found");
-            }
-            let Ok((node, _)) = self.resolve(&segs) else {
-                return self.text(w, ctx, 404, "not found");
-            };
-            if let Err(e) = node_zip_entries(&node, n, &mut entries) {
-                return self.text(w, ctx, 500, &format!("cannot read {n}: {e}"));
-            }
+        match self.picked(&base, names) {
+            None => self.text(w, ctx, 404, "not found"),
+            Some(Err(e)) => self.text(w, ctx, 500, &format!("cannot read folder: {e}")),
+            Some(Ok((es, name))) => self.stream_archive(w, ctx, &es, &name, Archive::Zip),
         }
-        let zip_name = if names.len() == 1 {
-            names[0].clone()
-        } else {
-            let from = base.last().cloned().unwrap_or_else(|| self.host.clone());
-            format!("{from} ({} items)", names.len())
-        };
-        self.stream_archive(w, ctx, &entries, &zip_name, Archive::Zip)
     }
 }
 

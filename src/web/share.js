@@ -215,15 +215,12 @@ function row(it) {
   if (!it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: L('Copy download link'), 'aria-label': L('Copy download link for {0}', it.n), onclick: function () {
     copy(location.origin + itemUrl('f', it.n) + KEYQ, L('Link copied') + KEYNOTE);
   } }, [icon('link')]));
-  if (it.d) acts.appendChild(el('button', { type: 'button', cls: 'btn icon opt', title: L('Download without a .zip'), 'aria-label': L('Download {0} without a .zip', it.n), onclick: function () { rawOpen(ls.path.concat([it.n])); } }, [icon('folder')]));
   acts.appendChild(it.d
-    ? el('a', { cls: 'btn icon', href: zipUrl(it.n), title: L('Download as .zip'), 'aria-label': L('Download {0} as .zip', it.n), onclick: function () { zipToast(it.n, it); } }, [icon('download')])
+    ? el('button', { type: 'button', cls: 'btn icon', title: L('Download'), 'aria-label': L('Download {0}', it.n), 'aria-haspopup': 'dialog', onclick: function () { dlOpen([it.n]); } }, [icon('download')])
     : el('a', { cls: 'btn icon', href: itemUrl('f', it.n), download: it.n, title: L('Download'), 'aria-label': L('Download {0}', it.n) }, [icon('download')]));
   tr.appendChild(el('td', { cls: 'c-act' }, [acts]));
   return tr;
 }
-function zipUrl(name) { return ls.path.length ? itemUrl('z', name) : '/z/' + encodeURIComponent(name); }
-function zipToast(name, it) { toast(L('Zipping {0} ({1}) — the browser shows the progress', name, hb(it.s))); }
 
 function render() {
   var tb = $('rows'), focusName = null, ae = document.activeElement;
@@ -257,12 +254,8 @@ function render() {
   s.push((part ? '≥ ' : '') + hb(tot));
   if (filter) s.unshift(L('{0} shown', view.length));
   $('summary').textContent = s.join(' · ');
-  var all = $('all');
-  all.hidden = $('ways').hidden = !ls.items.length;
-  $('wayhow').textContent = RAWHOW;
-  $('waycmd').textContent = rawCmd(ls.path);
-  all.href = ls.path.length ? '/z/' + enc(ls.path) : '/all.zip';
-  all.title = L('Everything here as one .zip ({0})', (part ? '≥ ' : '') + hb(tot));
+  $('dl').hidden = !ls.items.length;
+  dlMain.set(target(null));
   selUpdate();
   showLink(ls.link);
   upDest();
@@ -293,59 +286,144 @@ $('selall').addEventListener('change', function () {
   render();
 });
 $('selclear').addEventListener('click', function () { sel.clear(); render(); });
-// The form posts into a hidden frame: the .zip downloads (the browser shows
-// its progress) and the page stays. An error reply loads in the frame, and
-// is shown as a toast.
-var zipFrame = null;
-$('selzip').addEventListener('click', function () {
-  if (!sel.size) return;
-  if (!zipFrame) {
-    zipFrame = el('iframe', { name: 'zipframe', title: L('Download'), hidden: true, 'aria-hidden': 'true' });
-    zipFrame.addEventListener('load', function () {
-      var t = '';
-      try { var d = zipFrame.contentDocument; t = d && d.body ? d.body.textContent.trim() : ''; } catch (e) { t = L('The download failed.'); }
-      if (t) toast(L('Could not make the .zip: {0}', LM(t)), true);
-    });
-    document.body.appendChild(zipFrame);
-  }
-  var f = el('form', { method: 'post', action: '/zip', target: 'zipframe', hidden: true });
-  ls.path.forEach(function (p) { var i = el('input', { type: 'hidden', name: 'b' }); i.value = p; f.appendChild(i); });
-  sel.forEach(function (n) { var i = el('input', { type: 'hidden', name: 'n' }); i.value = n; f.appendChild(i); });
-  document.body.appendChild(f); f.submit(); f.remove();
-  toast(sel.size === 1 ? L('Zipping {0} item — the browser shows the download', sel.size) : L('Zipping {0} items — the browser shows the download', sel.size));
-});
+$('seldl').addEventListener('click', function () { dlOpen(Array.from(sel)); });
 
-/* ---------- folders without a .zip ---------- */
-var raw = $('raw'), rawList = [], rawRun = 0;
-var OS = /Win/i.test(navigator.userAgent) ? 'windows' : 'unix';
+/* ---------- downloading folders and selections: loose files or a .zip ---------- */
+var PHONE = /iPhone|iPad|Android/i.test(navigator.userAgent);
+var OS = /Win/i.test(navigator.userAgent) ? 'windows' : /Mac/i.test(navigator.userAgent) ? 'mac' : 'linux';
+// The commands run with the folder to save to in $d, from one of the PICK
+// lines: a page on plain http cannot open a folder window, a command can.
+// Nothing chosen: nothing is downloaded. tests/web.rs runs all of these.
+var PICK = {
+  windows: "$d='';Add-Type -AssemblyName System.Windows.Forms;$b=New-Object System.Windows.Forms.FolderBrowserDialog;$b.Description='{TITLE}';if($b.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq 'OK'){$d=$b.SelectedPath};",
+  mac: "d=$(osascript -e activate -e 'POSIX path of (choose folder with prompt \"{TITLE}\")') && ",
+  linux: "d=$(if command -v zenity >/dev/null; then zenity --file-selection --directory --title='{TITLE}'; elif command -v kdialog >/dev/null; then kdialog --title '{TITLE}' --getexistingdirectory .; else pwd; fi) && "
+};
+var PSHERE = "$d=$PWD.ProviderPath;";
 // Windows PowerShell: file by file, because Windows' own tar skips names that
 // are not in the system's code page. What is there already (same size and
-// time) is left alone, so running it again continues. tests/web.rs runs it.
-var PS = "$u='{ORIGIN}';$w=New-Object Net.WebClient;$w.Proxy=$null;$w.Encoding=[Text.Encoding]::UTF8;$e=[DateTime]'1970-01-01';foreach($f in ($w.DownloadString($u+'/api/files{PATH}{KEY}')|ConvertFrom-Json).files){$p=[IO.Path]::Combine($PWD.ProviderPath,$f.n);if($f.d){[void][IO.Directory]::CreateDirectory($p);continue};$i=[IO.FileInfo]$p;if($i.Exists -and $i.Length -eq $f.s -and [Math]::Abs(($i.LastWriteTimeUtc-$e).TotalSeconds-$f.m) -lt 3){continue};$f.n;$w.DownloadFile($u+$f.u+'{KEY}',$p);$i.LastWriteTimeUtc=$e.AddSeconds($f.m)}";
-function rawCmd(path) {
-  // Encoded, so there is nothing in it that a shell would treat specially.
-  var p = path.length ? '/' + enc(path).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }) : '';
-  return OS === 'windows' ? PS.replace('{ORIGIN}', location.origin).replace('{PATH}', p).split('{KEY}').join(KEYQ)
-    : "curl -f '" + location.origin + (p ? '/t' + p : '/all.tar') + KEYQ + "' | tar -xf -";
+// time) is left alone, so running it again continues.
+var PS = "if($d){$u='{ORIGIN}';$w=New-Object Net.WebClient;$w.Proxy=$null;$w.Encoding=[Text.Encoding]::UTF8;$e=[DateTime]'1970-01-01';foreach($f in ($w.DownloadString($u+'{LIST}')|ConvertFrom-Json).files){$p=[IO.Path]::Combine($d,$f.n);if($f.d){[void][IO.Directory]::CreateDirectory($p);continue};$i=[IO.FileInfo]$p;if($i.Exists -and $i.Length -eq $f.s -and [Math]::Abs(($i.LastWriteTimeUtc-$e).TotalSeconds-$f.m) -lt 3){continue};$f.n;$w.DownloadFile($u+$f.u+'{KEY}',$p);$i.LastWriteTimeUtc=$e.AddSeconds($f.m)}}";
+// Two choices, remembered: loose files or one .zip, and whether the command
+// asks for the folder (else it saves where the terminal is).
+var kind = PHONE ? 'zip' : 'loose', ask = true;
+try { kind = localStorage.getItem('cablecopy.kind') || kind; ask = localStorage.getItem('cablecopy.ask') !== '0'; } catch (e) {}
+function keep(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+// What to download: `names` in the folder shown, or all of it (null).
+function target(names) {
+  var its = ls.items.filter(function (i) { return !names || names.indexOf(i.n) >= 0; });
+  var t = { path: ls.path, q: '', names: names, dirs: false, size: 0, files: 0, part: false };
+  its.forEach(function (i) { t.size += i.s; t.files += i.d ? i.f : 1; t.dirs = t.dirs || i.d; t.part = t.part || i.p; });
+  if (names && names.length === 1) t.path = ls.path.concat(names);
+  else if (names) t.q = '?' + names.map(function (n) { return 'n=' + encSh(n); }).join('&');
+  t.size = (t.part ? '≥ ' : '') + hb(t.size);
+  t.title = (!names ? L('Download everything here') : names.length === 1 ? L('Download {0}', names[0]) : L('Download {0} selected items', names.length)) + ' · ' + t.size;
+  t.long = t.q.length > 6000; // more than fits in an address
+  return t;
 }
-var RAWHOW = OS === 'windows' ? L('Open PowerShell in the folder to save to, and run it.') : L('Open a terminal in the folder to save to, and run it.');
-function rawOpen(path) {
-  $('rawt').textContent = L('Download {0} without a .zip', path[path.length - 1]);
-  $('rawhow').textContent = RAWHOW;
-  $('rawcmd').textContent = rawCmd(path);
-  $('rawagain').textContent = OS === 'windows' ? L('If it is interrupted, run it again: it skips the files it has finished.') : L('If it is interrupted, run it again: it starts from the beginning.');
-  $('rawkey').hidden = !B.key;
-  var go = $('rawgo'), my = ++rawRun;
-  go.disabled = true; go.lastElementChild.textContent = L('Counting files…');
-  raw.showModal();
-  rawFiles(path).then(function (l) {
-    if (my !== rawRun) return;
-    rawList = l; go.disabled = !l.length;
-    go.lastElementChild.textContent = L('Download {0} ({1})', files(l.length), hb(l.reduce(function (n, f) { return n + f.s; }, 0)));
-  }).catch(function (e) { if (my === rawRun) go.lastElementChild.textContent = e.message; });
+// Encoded, so there is nothing in it that a shell would treat specially.
+function encSh(s) { return encodeURIComponent(s).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
+function url(t, sub, all) { return (t.path.length ? '/' + sub + '/' + t.path.map(encSh).join('/') : all) + t.q; }
+function withKey(u) { return u + (KEYQ && u.indexOf('?') >= 0 ? '&' + KEYQ.slice(1) : KEYQ); }
+function command(t) {
+  var pick = ask ? PICK[OS].split('{TITLE}').join(L('Choose where to save')) : '';
+  return OS === 'windows' ? (pick || PSHERE) + PS.replace('{ORIGIN}', location.origin).replace('{LIST}', withKey(url(t, 'api/files', '/api/files'))).replace('{KEY}', KEYQ)
+    : pick + "curl -f '" + location.origin + withKey(url(t, 't', '/all.tar')) + "' | tar -xf -" + (pick ? ' -C "$d"' : '');
 }
-function rawFiles(path) {
-  return fetch('/api/files' + (path.length ? '/' + enc(path) : ''), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+function how() {
+  if (!ask) return OS === 'windows' ? L('Open PowerShell in the folder to save to, and run it.') : L('Open a terminal in the folder to save to, and run it.');
+  return OS === 'windows' ? L('Paste it into PowerShell. A window asks where to save.')
+    : OS === 'mac' ? L('Paste it into Terminal. A window asks where to save.')
+    : L('Paste it into a terminal. A window asks where to save (without zenity or kdialog, it saves into the folder the terminal is in).');
+}
+function notes() {
+  return [ask ? L('It replaces files of the same name in the folder you choose.') : L('It replaces files of the same name there.'),
+    OS === 'windows' ? L('If it is interrupted, run it again: it skips the files it has finished.') : L('If it is interrupted, run it again: it starts from the beginning.'),
+    B.key ? L('The command includes the access key.') : ''].filter(Boolean).join(L.sp);
+}
+// The browser's own way to choose the folder, for what is a plain link.
+var SAVEAS = /Safari/.test(navigator.userAgent) && !/Chrom|Edg|Android/.test(navigator.userAgent)
+  ? L('To choose where it is saved, right-click the button and pick “Download Linked File As”.')
+  : L('To choose where it is saved, right-click the button and pick “Save link as”.');
+
+// The choice, once on the page and once in the dialog.
+var choosers = [];
+function chooser(box, title) {
+  var t = null, me = {}, group = 'kind' + choosers.length;
+  function card(k, ic, name, text) {
+    var i = el('input', { type: 'radio', name: group, value: k, onchange: function () { kind = k; keep('cablecopy.kind', k); all(); } });
+    me[k] = i;
+    return el('label', { cls: 'kind' }, [i, el('span', { cls: 'ic' }, [icon(ic)]), el('span', null, [el('b', { text: name }), el('span', { cls: 'small muted', text: text })])]);
+  }
+  var hint = el('p', { cls: 'small' }), cmd = el('code', { cls: 'one', tabindex: '0' }), note = el('p', { cls: 'small muted' });
+  var askBox = el('input', { type: 'checkbox', onchange: function () { ask = askBox.checked; keep('cablecopy.ask', ask ? '1' : '0'); all(); } });
+  var way1 = el('div', { cls: 'way' }, [
+    el('p', null, [el('b', { text: L('With a command') }), ' ', hint]),
+    el('div', { cls: 'cmd' }, [cmd, el('button', { cls: 'btn primary', type: 'button', onclick: function () { copy(cmd.textContent, L('Command copied') + KEYNOTE); } }, [icon('copy'), el('span', { text: L('Copy') })])]),
+    el('p', { cls: 'small' }, [el('label', { cls: 'ask' }, [askBox, L('Ask where to save')])]), note]);
+  var goText = el('span'), goNote = el('span', { cls: 'small muted' });
+  var go = el('button', { cls: 'btn', type: 'button', onclick: function () {
+    var list = t; go.disabled = true;
+    looseFiles(list).then(oneByOne).catch(function (e) { toast(e.message, true); }).then(function () { go.disabled = false; });
+  } }, [icon('download'), goText]);
+  var way2 = el('div', { cls: 'way' }, [el('p', null, [el('b', { text: L('In the browser, one by one') }), ' ', goNote]), el('p', null, [go])]);
+  var loose = el('div', { cls: 'pane' }, [way1, way2]);
+  var zipText = el('span');
+  var zip = el('a', { cls: 'btn primary big', onclick: function (e) {
+    if (t.long) { e.preventDefault(); zipForm(t); }
+    toast(L('Zipping {0} — the browser shows the progress', t.size));
+  } }, [icon('download'), zipText]);
+  var zipped = el('div', { cls: 'pane' }, [el('div', { cls: 'way' }, [el('p', null, [zip]), el('p', { cls: 'small muted mouse', text: SAVEAS })])]);
+  cmd.addEventListener('scroll', function () { fade(cmd); }, { passive: true });
+  window.addEventListener('resize', function () { fade(cmd); });
+  box.appendChild(el('fieldset', { cls: 'kinds' }, [
+    el('legend', { cls: 'sr-only', text: L('Loose files or one .zip') }),
+    card('loose', 'folder', L('Loose files'), L('Files and folders as they are, nothing to unpack. Best for big folders.')),
+    card('zip', 'archive', L('One .zip'), L('One click, one file. Unpacking it needs as much space again.'))]));
+  box.appendChild(loose); box.appendChild(zipped);
+  function draw() {
+    if (!t) return;
+    title.textContent = t.title;
+    me[kind === 'zip' ? 'zip' : 'loose'].checked = true;
+    loose.hidden = kind === 'zip'; zipped.hidden = !loose.hidden;
+    way1.hidden = PHONE || t.long;
+    way1.classList.toggle('first', t.dirs); way2.classList.toggle('first', !t.dirs);
+    go.classList.toggle('primary', !t.dirs || way1.hidden);
+    hint.textContent = (t.dirs ? L('Keeps the subfolders.') + L.sp : '') + how();
+    var c = command(t);
+    if (cmd.textContent !== c) { cmd.textContent = c; cmd.scrollLeft = 0; }
+    askBox.checked = ask; note.textContent = notes();
+    goText.textContent = L('Download {0}', files(t.files));
+    goNote.textContent = t.dirs ? L('All files go to your downloads folder, without the subfolders.') : L('They go to your downloads folder, unless your browser asks for each file.');
+    zipText.textContent = L('Download .zip ({0})', t.size);
+    zip.setAttribute('href', t.long ? '#' : url(t, 'z', '/all.zip'));
+    requestAnimationFrame(function () { fade(cmd); });
+  }
+  function all() { choosers.forEach(function (c) { c.draw(); }); }
+  var it = { set: function (n) { t = n; draw(); }, draw: draw };
+  choosers.push(it);
+  return it;
+}
+var dlMain = chooser($('dlbox'), $('dlt')), dlDialog = chooser($('dldbox'), $('dldt'));
+function dlOpen(names) {
+  if (!names.length) return;
+  // One file is just that file.
+  var f = names.length === 1 && ls.items.find(function (i) { return i.n === names[0] && !i.d; });
+  if (f) { oneByOne([{ n: f.n, u: itemUrl('f', f.n) }]); return; }
+  $('dld').showModal();
+  dlDialog.set(target(names));
+}
+$('dldx').addEventListener('click', function () { $('dld').close(); });
+
+function looseFiles(t) {
+  if (t.long) { // file by file from the list, folder by folder
+    return Promise.all(t.names.map(function (n) {
+      var i = ls.items.find(function (i) { return i.n === n; });
+      return i && !i.d ? [{ n: n, u: itemUrl('f', n) }] : looseFiles({ path: t.path.concat([n]), q: '' });
+    })).then(function (l) { return [].concat.apply([], l); });
+  }
+  return fetch(url(t, 'api/files', '/api/files'), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
     if (!r.ok) throw new Error(r.status === 404 ? GONE : 'HTTP ' + r.status);
     return r.json();
   }).then(function (j) { return j.files.filter(function (f) { return !f.d; }); });
@@ -363,18 +441,24 @@ function oneByOne(list) {
     if (i < list.length) setTimeout(next, 400);
   })();
 }
-$('waycopy').addEventListener('click', function () { copy($('waycmd').textContent, L('Command copied') + KEYNOTE); });
-$('wayfiles').addEventListener('click', function () {
-  rawFiles(ls.path).then(oneByOne).catch(function (e) { toast(e.message, true); });
-});
-$('rawx').addEventListener('click', function () { raw.close(); });
-$('rawcopy').addEventListener('click', function () { copy($('rawcmd').textContent, L('Command copied')); });
-$('rawgo').addEventListener('click', function () { raw.close(); oneByOne(rawList); });
-$('selraw').addEventListener('click', function () {
-  Promise.all(ls.items.filter(function (i) { return sel.has(i.n); }).map(function (i) {
-    return i.d ? rawFiles(ls.path.concat([i.n])) : [{ n: i.n, u: itemUrl('f', i.n), s: i.s }];
-  })).then(function (ls) { oneByOne([].concat.apply([], ls)); }).catch(function (e) { toast(e.message, true); });
-});
+// A selection too long for an address: a form posted into a hidden frame. The
+// .zip downloads and the page stays; an error loads in the frame and is shown.
+var zipFrame = null;
+function zipForm(t) {
+  if (!zipFrame) {
+    zipFrame = el('iframe', { name: 'zipframe', title: L('Download'), hidden: true, 'aria-hidden': 'true' });
+    zipFrame.addEventListener('load', function () {
+      var s = '';
+      try { var d = zipFrame.contentDocument; s = d && d.body ? d.body.textContent.trim() : ''; } catch (e) { s = L('The download failed.'); }
+      if (s) toast(L('Could not make the .zip: {0}', LM(s)), true);
+    });
+    document.body.appendChild(zipFrame);
+  }
+  var f = el('form', { method: 'post', action: '/zip', target: 'zipframe', hidden: true });
+  t.path.forEach(function (p) { var i = el('input', { type: 'hidden', name: 'b' }); i.value = p; f.appendChild(i); });
+  t.names.forEach(function (n) { var i = el('input', { type: 'hidden', name: 'n' }); i.value = n; f.appendChild(i); });
+  document.body.appendChild(f); f.submit(); f.remove();
+}
 
 /* ---------- sorting, filtering, keyboard ---------- */
 document.querySelectorAll('th[data-sort] button').forEach(function (b) {

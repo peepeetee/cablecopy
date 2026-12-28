@@ -111,18 +111,27 @@ width:
   name, size or date, filter with `/`, move with the arrow keys and select
   with space. The list refreshes by itself every few seconds when files
   change, keeping the selection and the scroll position.
-- **Select** several files or folders and download them as one .zip (`POST
-  /zip`, sent through a hidden frame, so the page stays and an error shows as
-  a message); a folder or "Download all" is also one .zip. Zips have an exact
-  `Content-Length`, so the browser shows their progress.
-- **Without a .zip**: above the file list (and behind the folder button of
-  each folder) is a command such as
-  `curl -f 'http://169.254.10.1/t/Photos' | tar -xf -` to run on the other
-  computer. It keeps the subfolders and needs no space for an archive, but
-  starts over if it is interrupted. On Windows it is a PowerShell command that
-  fetches file by file and, run again, skips the files it has finished. Both
-  replace other files of the same name. Or the
-  page downloads the files one by one, without the subfolders.
+- **Loose files or one .zip**: the choice at the top of the page, for everything
+  in the folder shown. The download button of a folder, and of a selection,
+  opens the same choice. The page remembers it.
+  - *Loose files* are fetched with a command to run on the other computer. It
+    opens the system's folder window to ask where to save, then runs
+    `curl -f 'http://169.254.10.1/t/Photos' | tar -xf - -C FOLDER`. With "Ask
+    where to save" unticked, or on Linux without zenity and kdialog, it saves
+    into the folder the terminal is in. It keeps the subfolders and needs no
+    space for an archive, but starts over if it is interrupted. On Windows it is
+    a PowerShell command that fetches file by file and, run again, skips the
+    files it has finished. Both replace other files of the same name. Or the
+    page downloads the files one by one, without the subfolders.
+  - *One .zip* has an exact `Content-Length`, so the browser shows its progress.
+  - `?n=NAME` (repeated) picks items in a folder: `/z/Photos?n=a&n=b`, and the
+    same for `/t/`, `/api/files/`, `/all.zip` and `/all.tar`. A selection too
+    long for an address is a form (`POST /zip`), only as a .zip or one by one.
+- **Where downloads go.** The browser decides, not the page: right-click a
+  download and pick "Save link as" (Safari: "Download Linked File As"), or turn
+  on "Ask where to save each file" in the browser's settings. A page can open a
+  folder window itself only in Chrome and Edge and only over HTTPS, which here
+  would mean a certificate warning; that is why the command does it.
 - **Preview** images (small ones as thumbnails), video, audio and text in the
   page, PDFs in a new tab (`/v/`, with `Content-Security-Policy: sandbox`;
   HTML and SVG are shown as plain text, never run). "Copy link" copies a

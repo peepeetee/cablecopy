@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- `cablecopy setup --undo` puts back the exact earlier settings instead of the defaults: MTU, metrics, and now also the network profile on Windows, the Thunderbolt Bridge service and firewall entry on macOS, and the link and driver on Linux. A setting you changed after setup is left alone.
+- On Windows, `cablecopy setup` turns off firewall rules that block this program instead of deleting them, and `--undo` turns them on again.
+- What v0.7.2 or older changed was not stored, so `--undo` still uses the defaults for that.
+
 ## v0.7.2
 
 - Share page: the download command for Windows and the one for Mac and Linux are both shown, this computer's first. Before, only the one for the computer that opened the page was there.

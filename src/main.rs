@@ -231,7 +231,7 @@ enum Cmd {
     },
     /// Allow cablecopy through the firewall and prepare the Thunderbolt network (one admin prompt)
     Setup {
-        /// Remove what setup added
+        /// Put back the settings from before setup
         #[arg(long)]
         undo: bool,
         /// Only print what would be changed
@@ -239,7 +239,7 @@ enum Cmd {
         dry_run: bool,
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
-        /// macOS: Thunderbolt Bridge MTU to set (jumbo frames; --undo restores 1500)
+        /// macOS: Thunderbolt Bridge MTU to set (jumbo frames)
         #[arg(long, default_value_t = 9000)]
         mtu: u32,
         /// macOS: leave the Thunderbolt Bridge MTU alone

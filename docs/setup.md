@@ -31,8 +31,8 @@ macOS 26.2. `cablecopy doctor` prints the macOS version and this warning.
    to 0) in the same elevated run, so browsers (`cablecopy web`) and other
    programs that cannot pin their sockets reach the peer over the cable;
    `--keep-metric` leaves it alone.
-   `cablecopy setup --undo` removes the rules and restores the automatic metric; `--dry-run` shows the exact
-   PowerShell it would run. The manual equivalent, in an admin PowerShell:
+   Firewall rules that block cablecopy are turned off. `--dry-run` shows the exact
+   PowerShell it would run; for `--undo` see [Undo](#undo). The manual equivalent, in an admin PowerShell:
 
    ```powershell
    New-NetFirewallRule -DisplayName cablecopy -Direction Inbound -Protocol TCP -LocalPort 46702 -RemoteAddress 169.254.0.0/16,fe80::/10,192.168.67.0/27,172.16.67.0/27,10.67.67.0/27 -Action Allow
@@ -54,8 +54,7 @@ A wired interface with only link-local addresses counts as a direct cable
 
 `cablecopy setup` loads the module if needed (`modprobe thunderbolt-net`),
 brings the link up and sets MTU 9000 (`ip link set dev thunderbolt0 mtu
-9000`), with one pkexec (desktop) or sudo prompt; `--undo` restores 1500,
-`--dry-run` shows the commands. It does not touch the firewall, but prints
+9000`), with one pkexec (desktop) or sudo prompt; `--dry-run` shows the commands. It does not touch the firewall, but prints
 the rules: for ufw, `sudo ufw allow from 169.254.0.0/16 to any port 46702
 proto tcp` (and UDP 46703, TCP 46704:46713, and the same for fe80::/10); for
 firewalld, `sudo firewall-cmd --permanent --zone=trusted
@@ -113,4 +112,28 @@ password dialog, but only if something needs changing. The MTU is raised to
 bridge passes it to its member ports). That took PC → Mac from ~5 to ~16–18
 Gb/s. `--mtu N` picks another value (macOS accepts 1280–65518; values above
 9000 print a warning, as they are untested with a Windows peer), `--keep-mtu`
-leaves it alone, and `--undo` restores 1500.
+leaves it alone.
+
+## Undo
+
+`cablecopy setup` stores each setting before it changes it, and `cablecopy
+setup --undo` puts exactly that back:
+
+- Windows: the network profile (Public or Private), the interface and route
+  metrics, and the firewall rules that blocked cablecopy. cablecopy's own rules
+  are removed. Stored in the registry under `HKLM\SOFTWARE\cablecopy\setup`.
+- macOS: the MTU, the firewall entry, and the Thunderbolt Bridge service (removed
+  if setup made it, off if it was off). Stored in
+  `/Library/Application Support/cablecopy/setup.json`.
+- Linux: the MTU, the link (down if it was down) and the driver (unloaded if
+  setup loaded it). Stored in `/run/cablecopy/setup.json`; a restart clears both
+  the changes and the file.
+
+A setting you changed yourself after setup is left alone. Running setup again
+keeps the first stored values. On Windows, undo with the cable plugged in: if the
+adapter is not there, its settings stay stored, and undo says to run it again.
+
+v0.7.2 and older stored nothing. If one of those ran setup, `--undo` uses the
+defaults: MTU 1500 and automatic metrics. The network profile stays Private, with
+the command to make it Public. Firewall rules that those versions deleted
+cannot be brought back.

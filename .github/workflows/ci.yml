@@ -40,6 +40,9 @@ jobs:
           cargo run --quiet --locked -- interfaces --all
           cargo run --quiet --locked -- setup --dry-run
       # What the unit tests cannot do: change the machine's network.
+      - name: setup and --undo (Linux)
+        if: runner.os == 'Linux'
+        run: sudo scripts/test-undo.sh target/debug/cablecopy
       - name: one and two cables between simulated computers (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -70,6 +73,40 @@ jobs:
           sleep 3
           ! ifconfig feth0 | grep 192.168.67.1
           ! ifconfig feth2 | grep 172.16.67.1
+      - name: setup and --undo (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          fw=/usr/libexec/ApplicationFirewall/socketfilterfw
+          exe=$PWD/target/debug/cablecopy
+          sudo $fw --setglobalstate on
+          sudo $fw --add "$exe"; sudo $fw --blockapp "$exe"
+          state() { $fw --listapps | grep -A1 "$exe"; networksetup -listallnetworkservices; networksetup -getMTU bridge0 || true; }
+          state | tee before
+          sudo "$exe" setup
+          state | tee during
+          ! cmp -s before during
+          cat '/Library/Application Support/cablecopy/setup.json'
+          sudo "$exe" setup
+          sudo "$exe" setup --undo
+          state | tee after
+          diff before after
+          sudo "$exe" setup --undo
+          state | diff before -
+      - name: setup and --undo on a real port (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-VMSwitch -Name undo -SwitchType Internal | Out-Null
+          New-VMSwitch -Name rival -SwitchType Internal | Out-Null
+          foreach ($i in 1..60) {
+            $p = 'undo', 'rival' | ForEach-Object { Get-NetIPAddress -InterfaceAlias "vEthernet ($_)" -AddressFamily IPv4 -ErrorAction Ignore | Where-Object { $_.IPAddress -like '169.254.*' -and $_.AddressState -eq 'Preferred' } }
+            if (@($p).Count -eq 2 -and (Get-NetConnectionProfile -InterfaceAlias 'vEthernet (undo)' -ErrorAction Ignore)) { break }
+            Start-Sleep 1
+          }
+          $env:CABLECOPY_TEST_PORT = 'vEthernet (undo)'
+          cargo test --locked --bin cablecopy windows_undo -- --ignored --nocapture
+          if ($LASTEXITCODE) { exit 1 }
+          Remove-VMSwitch undo, rival -Force
       - name: web --dhcp on a real port (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -114,7 +151,8 @@ jobs:
           New-NetFirewallRule -DisplayName closed -Direction Inbound -Action Block -Program "$PWD\target\debug\cablecopy.exe" | Out-Null
           New-NetFirewallRule -DisplayName other -Direction Inbound -Action Block -Program "$PWD\other.exe" | Out-Null
           target\debug\cablecopy.exe setup
-          if (Get-NetFirewallRule -DisplayName closed -ErrorAction Ignore) { throw 'the block rule is still there' }
+          if ((Get-NetFirewallRule -DisplayName closed).Enabled -ne 'False') { throw 'the block rule is still on' }
+          if ((Get-NetFirewallRule -DisplayName other).Enabled -ne 'True') { throw 'the block rule of another program is off' }
           Remove-NetFirewallRule -DisplayName other
           foreach ($port in 46705, 50123) {
             $more = if ($port -eq 50123) { '--port 50123' }
@@ -127,6 +165,8 @@ jobs:
           target\debug\cablecopy.exe web README.md --port 46704 2> log3
           if (-not $LASTEXITCODE -or -not (Select-String -Quiet 'port 46704 is in use' log3)) { Get-Content log3; throw 'shared on a port in use' }
           target\debug\cablecopy.exe setup --undo
+          if ((Get-NetFirewallRule -DisplayName closed).Enabled -ne 'True') { throw 'the block rule is not on again' }
+          Remove-NetFirewallRule -DisplayName closed
           # A crash: no chance to clean up for the first process.
           $p.Kill()
           Wait-For 'addresses gone' { -not (Get-NetIPAddress 192.168.67.1, 172.16.67.1 -ErrorAction Ignore) }

@@ -905,7 +905,7 @@ fn firewall(c: &mut Checker, port: u16) {
             let (allow, block) = (pick(true), pick(false));
             if !block.is_empty() {
                 c.bad(format!(
-                    "inbound {proto_name} {p} is BLOCKED by {} (block rules win over allow rules; `cablecopy setup` removes those for this program)",
+                    "inbound {proto_name} {p} is BLOCKED by {} (block rules win over allow rules; `cablecopy setup` turns off those for this program)",
                     block.join(", ")
                 ));
             }

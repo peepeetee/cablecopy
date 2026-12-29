@@ -210,8 +210,11 @@ them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
   PC's receive window never grew past 65,280 bytes, one 62 KB block filled it,
   and each block waited about 48 ms for its acknowledgement. Seen 2026-12-29
   with macOS's default socket options too. With a test server that sent small
-  pieces: 0 of 12,000 downloads, against 17 of 12,000 without. A smaller
-  `TCP_MAXSEG` does not help, the blocks stay as large.
+  pieces: 0 of 12,000 downloads, against 17 of 12,000 without. This version
+  over the real cable: 0 of 4,000 downloads of 4 MB took over a second, 5 of
+  4,000 with v0.7.2 next to it. The median went from 8 to 12 ms; 1 GiB files
+  are as fast as before. A smaller `TCP_MAXSEG` does not help, the blocks
+  stay as large.
 - Small files into Windows are bound by file creation/close cost (NTFS,
   Defender), not by the link.
 - Encryption is off by default (`--encrypt`); authentication is on.

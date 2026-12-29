@@ -917,7 +917,12 @@ fn setup_macos(o: &Opts) -> Result<()> {
         if e.contains("-128") {
             bail!("the administrator prompt was cancelled; nothing was changed");
         }
-        bail!("setup failed: {}", e.trim());
+        // networksetup says what is wrong on stdout.
+        let o = String::from_utf8_lossy(&r.stdout);
+        bail!(
+            "setup failed: {}",
+            format!("{}\n{}", e.trim(), o.trim()).trim()
+        );
     }
     if p.cmds.iter().any(|c| c.contains("-setMTU")) {
         // The bridge passes its MTU on to its member ports; report them.
@@ -1592,7 +1597,7 @@ mod tests {
         go(true);
         ps(&format!(
             "Enable-NetAdapter -Name {q}\n\
-             foreach ($n in 1..60) {{ {find} if ((Get-NetConnectionProfile -InterfaceIndex $i -ErrorAction SilentlyContinue) -and (Get-NetRoute -InterfaceIndex $i -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep 1 }}; 'ok'"
+             foreach ($n in 1..60) {{ {find} if ((Get-NetConnectionProfile -InterfaceIndex $i -ErrorAction SilentlyContinue | Where-Object Name -notlike 'Identifying*') -and (Get-NetRoute -InterfaceIndex $i -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep 1 }}; 'ok'"
         ));
         println!("back: {}", state());
         go(true);

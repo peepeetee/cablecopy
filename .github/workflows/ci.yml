@@ -80,18 +80,27 @@ jobs:
           exe=$PWD/target/debug/cablecopy
           sudo $fw --setglobalstate on
           sudo $fw --add "$exe"; sudo $fw --blockapp "$exe"
-          state() { $fw --listapps | grep -A1 "$exe"; networksetup -listallnetworkservices; networksetup -getMTU bridge0 || true; }
+          state() { $fw --listapps | grep -A1 "$exe"; networksetup -listallnetworkservices; }
+          # No Thunderbolt here, so no bridge0: a service of that name on the
+          # Ethernet port stands in, and the MTU is left out.
+          sudo networksetup -createnetworkservice 'Thunderbolt Bridge' Ethernet
+          sudo networksetup -setnetworkserviceenabled 'Thunderbolt Bridge' off
           state | tee before
-          sudo "$exe" setup
+          sudo "$exe" setup --keep-mtu
           state | tee during
           ! cmp -s before during
           cat '/Library/Application Support/cablecopy/setup.json'
-          sudo "$exe" setup
+          sudo "$exe" setup --keep-mtu
           sudo "$exe" setup --undo
           state | tee after
           diff before after
           sudo "$exe" setup --undo
           state | diff before -
+          # As if setup had made the service.
+          echo '{"service":"Missing"}' | sudo tee '/Library/Application Support/cablecopy/setup.json'
+          sudo "$exe" setup --undo
+          ! networksetup -listallnetworkservices | grep Thunderbolt
+          sudo $fw --setglobalstate off
       - name: setup and --undo on a real port (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -100,7 +109,7 @@ jobs:
           New-VMSwitch -Name rival -SwitchType Internal | Out-Null
           foreach ($i in 1..60) {
             $p = 'undo', 'rival' | ForEach-Object { Get-NetIPAddress -InterfaceAlias "vEthernet ($_)" -AddressFamily IPv4 -ErrorAction Ignore | Where-Object { $_.IPAddress -like '169.254.*' -and $_.AddressState -eq 'Preferred' } }
-            if (@($p).Count -eq 2 -and (Get-NetConnectionProfile -InterfaceAlias 'vEthernet (undo)' -ErrorAction Ignore)) { break }
+            if (@($p).Count -eq 2 -and (Get-NetConnectionProfile -InterfaceAlias 'vEthernet (undo)' -ErrorAction Ignore | Where-Object Name -notlike 'Identifying*')) { break }
             Start-Sleep 1
           }
           $env:CABLECOPY_TEST_PORT = 'vEthernet (undo)'

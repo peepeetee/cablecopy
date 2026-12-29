@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Sharing from a Mac to a Windows PC over USB4 / Thunderbolt: a download from the share page no longer crawls at about 1.3 MB/s now and then (about 1 in 250 downloads in a two-hour test). The Mac now starts each download in small pieces. No change on Windows and Linux.
+
 ## v0.8.0
 
 - `cablecopy setup --undo` puts back the exact earlier settings instead of the defaults: MTU, metrics, and now also the network profile on Windows, the Thunderbolt Bridge service and firewall entry on macOS, and the link and driver on Linux. A setting you changed after setup is left alone.

@@ -23,6 +23,7 @@ pub mod dropped;
 pub mod names;
 pub mod neighbors;
 pub mod netif;
+pub mod pace;
 pub mod plan;
 pub mod proto;
 pub mod sanitize;

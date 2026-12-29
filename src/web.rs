@@ -11,6 +11,7 @@
 //! stream to a temp file and are moved into place (see [`OnExist`]).
 
 use crate::dropped::DropTree;
+use crate::pace::Paced;
 use crate::sanitize::{is_child_name, safe_join, storable};
 use crate::server::{claim_dir, is_partial_dir, same_contents, unique_path, Logger, OnExist};
 use crate::tarstream::{tar_len, write_tar};
@@ -1430,7 +1431,7 @@ impl WebServer {
         if inline.is_some() {
             // Previews and thumbnails: not shown as transfers.
             let mut rd = f.take(len);
-            let n = io::copy(&mut rd, w)?;
+            let n = io::copy(&mut rd, &mut Paced::new(w))?;
             if n != len {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -1448,6 +1449,7 @@ impl WebServer {
         let t = self.track("", label, ctx.peer, false, len);
         let mut buf = vec![0u8; IO_BUF];
         let mut left = len;
+        let mut w = Paced::new(w);
         let r = (|| -> io::Result<()> {
             while left > 0 {
                 let want = left.min(IO_BUF as u64) as usize;
@@ -1798,7 +1800,7 @@ impl WebServer {
             let mut out = BufWriter::with_capacity(
                 IO_BUF,
                 Counting {
-                    w: &mut *w,
+                    w: Paced::new(w),
                     n: &t.x.done,
                 },
             );

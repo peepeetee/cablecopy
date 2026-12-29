@@ -205,6 +205,13 @@ them): 8 GiB 21.8–22.5 Gb/s plain, 23.4 encrypted; `bench` 24.9 / 26.5.
   driver has no RSS, so all receive processing lands on one core. This is the
   ceiling for every Mac → PC transfer (bench --reverse shows it without disks).
 - **The Mac MTU must be 9000 for PC → Mac speed.** `cablecopy setup` sets it.
+- **A Mac starts each share page download in small pieces** (`src/pace.rs`).
+  Without that, some downloads to Windows over USB4 stayed at 1.3 MB/s: the
+  PC's receive window never grew past 65,280 bytes, one 62 KB block filled it,
+  and each block waited about 48 ms for its acknowledgement. Seen 2026-12-29
+  with macOS's default socket options too. With a test server that sent small
+  pieces: 0 of 12,000 downloads, against 17 of 12,000 without. A smaller
+  `TCP_MAXSEG` does not help, the blocks stay as large.
 - Small files into Windows are bound by file creation/close cost (NTFS,
   Defender), not by the link.
 - Encryption is off by default (`--encrypt`); authentication is on.

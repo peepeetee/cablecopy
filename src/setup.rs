@@ -298,7 +298,7 @@ if (Test-Path -LiteralPath $key) {
   if ($left.Count -gt 0) { Save $key 'DisabledRules' ([string[]]$left) 'MultiString' }
   else { Remove-ItemProperty -LiteralPath $key -Name DisabledRules -ErrorAction SilentlyContinue }
 }
-$known = @()
+$kept = @()
 foreach ($e in @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue)) {
   $guid = $e.PSChildName
   $k = "$key\$guid"
@@ -306,7 +306,6 @@ foreach ($e in @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue))
   $x = Get-NetAdapter | Where-Object { $_.InterfaceGuid -eq $guid } | Select-Object -First 1
   if (-not $x) { Write-Output "'$name' is not there now, so its settings were not restored: plug the cable in and run setup --undo again"; continue }
   $name = $x.Name
-  $known += $guid
   $c = Saved $k 'Category'
   if ($c) {
     try {
@@ -338,13 +337,13 @@ foreach ($e in @(Get-ChildItem -LiteralPath $key -ErrorAction SilentlyContinue))
       Remove-ItemProperty -LiteralPath $k -Name Route
     } catch { Write-Output ("could not restore the route metric of '$name': " + $_.Exception.Message) }
   }
-  if ($null -eq (Saved $k 'Category') -and $null -eq (Saved $k 'Metric') -and $null -eq (Saved $k 'Route')) { Remove-Item -LiteralPath $k -Recurse }
+  if ($null -eq (Saved $k 'Category') -and $null -eq (Saved $k 'Metric') -and $null -eq (Saved $k 'Route')) { Remove-Item -LiteralPath $k -Recurse } else { $kept += $guid }
 }
 if ($older) {
   Write-Output 'an older cablecopy ran setup here and did not store the earlier settings: using the Windows defaults for those'
   $ids = @($cables | ForEach-Object { $_.ifIndex })
   foreach ($x in (Get-NetAdapter)) {
-    if ($x.InterfaceGuid -in $known) { continue }
+    if ($x.InterfaceGuid -in $kept) { continue }
     $i = Get-NetIPInterface -InterfaceIndex $x.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
     if ($x.ifIndex -notin $ids -and -not ($i.InterfaceMetric -eq 1 -and $x.MediaType -eq '802.3')) { continue }
     if ($i -and $i.InterfaceMetric -eq 1 -and "$($i.AutomaticMetric)" -ne 'Enabled') {

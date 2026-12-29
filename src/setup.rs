@@ -165,8 +165,9 @@ $older = if ($new) { @(Get-NetFirewallRule -DisplayName $made -ErrorAction Silen
         ps_quote(adapters)
     );
     if undo {
+        s += "$rules = Get-NetFirewallRule -DisplayName $made -ErrorAction SilentlyContinue\n";
         s += &remove;
-        s += "Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80, cablecopy-web-any-port (and those of the former names usb4xfer and tbxfer)'\n";
+        s += "if ($rules) { Write-Output 'removed firewall rules cablecopy, cablecopy-discovery, cablecopy-web, cablecopy-web-80, cablecopy-web-any-port (and those of the former names usb4xfer and tbxfer)' }\n";
         s += &find;
         s += WIN_UNDO;
         return s;

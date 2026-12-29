@@ -20,8 +20,10 @@ const PIECE: usize = 16 << 10;
 const QUEUED: usize = 32 << 10;
 /// Small pieces for at least this much of a response ...
 const START: u64 = 1 << 20;
-/// ... and until the other side's window is this large.
-const WINDOW: usize = 256 << 10;
+/// ... and until the other side's window is this large: room for two blocks,
+/// so the second one is acknowledged at once. Not more, or a small device on
+/// a slower network would get small pieces to the end.
+const WINDOW: usize = 128 << 10;
 
 /// What the system knows about a connection.
 pub trait Link: Write {

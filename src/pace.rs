@@ -6,9 +6,10 @@
 //! packet, or a single one after about 40 ms: now and then its window never
 //! grew, and the download went on at one block per 48 ms, 1.3 MB/s.
 //!
-//! So a response starts in small pieces, with two or three on their way,
-//! until the other side takes more at once. Measured between a Mac and a
-//! Windows PC; see STATUS.md.
+//! So a response starts in small pieces, with two or three on their way: the
+//! window then grew every time. (Staying with them for as long as the window
+//! was small made some downloads slow on a busy PC.) Measured between a Mac
+//! and a Windows PC; see STATUS.md.
 
 use std::io::{self, Write};
 use std::net::TcpStream;
@@ -18,62 +19,48 @@ use std::time::{Duration, Instant};
 const PIECE: usize = 16 << 10;
 /// Another piece is written while at most this much is not acknowledged.
 const QUEUED: usize = 32 << 10;
-/// Small pieces for at least this much of a response ...
+/// So much of a response goes in small pieces.
 const START: u64 = 1 << 20;
-/// ... and until the other side's window is this large: room for two blocks,
-/// so the second one is acknowledged at once. Not more, or a small device on
-/// a slower network would get small pieces to the end.
-const WINDOW: usize = 128 << 10;
 
 /// What the system knows about a connection.
 pub trait Link: Write {
     /// Bytes written and not yet acknowledged; `None` if the gentle start is
     /// not needed on this system, or the system does not say.
     fn queued(&self) -> Option<usize>;
-    /// How much the other side takes at once.
-    fn window(&self) -> Option<usize>;
     /// How long a write may take.
     fn patience(&self) -> Option<Duration>;
 }
 
 impl Link for &mut TcpStream {
-    #[cfg(target_os = "macos")]
     fn queued(&self) -> Option<usize> {
-        // SAFETY: a c_int is what SO_NWRITE fills in.
-        let n: libc::c_int = unsafe { option(self, libc::SOL_SOCKET, libc::SO_NWRITE) }?;
-        usize::try_from(n).ok()
-    }
-    #[cfg(target_os = "macos")]
-    fn window(&self) -> Option<usize> {
-        // SAFETY: plain numbers, for which zero is valid.
-        let i: libc::tcp_connection_info =
-            unsafe { option(self, libc::IPPROTO_TCP, libc::TCP_CONNECTION_INFO) }?;
-        Some(i.tcpi_snd_wnd as usize)
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn queued(&self) -> Option<usize> {
-        None
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn window(&self) -> Option<usize> {
-        None
+        queued(self)
     }
     fn patience(&self) -> Option<Duration> {
         self.write_timeout().ok().flatten()
     }
 }
 
-/// Read a socket option.
-///
-/// # Safety
-/// `T` must be the type the system fills in, and valid when all zero.
 #[cfg(target_os = "macos")]
-unsafe fn option<T>(s: &TcpStream, level: libc::c_int, name: libc::c_int) -> Option<T> {
+fn queued(s: &TcpStream) -> Option<usize> {
     use std::os::fd::AsRawFd;
-    let mut v: T = std::mem::zeroed();
-    let mut len = std::mem::size_of::<T>() as libc::socklen_t;
-    let p = (&mut v as *mut T).cast();
-    (libc::getsockopt(s.as_raw_fd(), level, name, p, &mut len) == 0).then_some(v)
+    let mut n: libc::c_int = 0;
+    let mut len = std::mem::size_of_val(&n) as libc::socklen_t;
+    // SAFETY: SO_NWRITE fills in one c_int, and `len` is its size.
+    let r = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NWRITE,
+            (&mut n as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    usize::try_from(n).ok().filter(|_| r == 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn queued(_: &TcpStream) -> Option<usize> {
+    None
 }
 
 /// Writes one response: small pieces first, then as it comes.
@@ -123,8 +110,7 @@ impl<L: Link> Write for Paced<L> {
         }
         let n = self.to.write(&b[..b.len().min(PIECE)])?;
         let sent = sent + n as u64;
-        let over = sent >= START && self.to.window().is_none_or(|w| w >= WINDOW);
-        self.small = (!over).then_some(sent);
+        self.small = (sent < START).then_some(sent);
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -138,22 +124,20 @@ mod tests {
     use std::cell::Cell;
     use std::io::Read;
 
-    /// A connection whose other side takes `window` at once.
+    /// A connection that acknowledges a piece each time it is asked.
     struct Fake {
         got: Vec<u8>,
         sizes: Vec<usize>,
         queued: Cell<Option<usize>>,
-        window: Cell<usize>,
         /// The queue does not get shorter.
         stuck: bool,
     }
 
-    fn fake(queued: Option<usize>, window: usize) -> Fake {
+    fn fake(queued: Option<usize>) -> Fake {
         Fake {
             got: vec![],
             sizes: vec![],
             queued: Cell::new(queued),
-            window: Cell::new(window),
             stuck: false,
         }
     }
@@ -178,9 +162,6 @@ mod tests {
             }
             q
         }
-        fn window(&self) -> Option<usize> {
-            Some(self.window.get())
-        }
         fn patience(&self) -> Option<Duration> {
             Some(Duration::from_millis(30))
         }
@@ -202,7 +183,7 @@ mod tests {
     #[test]
     fn small_pieces_first_then_large() {
         let d = data(3 << 20);
-        let f = send(fake(Some(0), 1 << 20), &d);
+        let f = send(fake(Some(0)), &d);
         assert!(f.got == d);
         let small = (START as usize) / PIECE;
         assert!(f.sizes[..small].iter().all(|&n| n == PIECE));
@@ -210,24 +191,16 @@ mod tests {
     }
 
     #[test]
-    fn small_pieces_while_the_window_is_small() {
-        let d = data(3 << 20);
-        let f = send(fake(Some(0), 65280), &d);
-        assert!(f.got == d);
-        assert!(f.sizes.iter().all(|&n| n <= PIECE));
-    }
-
-    #[test]
     fn as_it_comes_where_the_system_does_not_say() {
         let d = data(3 << 20);
-        let f = send(fake(None, 0), &d);
+        let f = send(fake(None), &d);
         assert!(f.got == d);
         assert_eq!(f.sizes, [d.len()]);
     }
 
     #[test]
     fn a_dead_connection_times_out() {
-        let mut f = fake(Some(QUEUED + 1), 65280);
+        let mut f = fake(Some(QUEUED + 1));
         f.stuck = true;
         let mut p = Paced {
             to: f,
@@ -253,10 +226,7 @@ mod tests {
         let (mut s, _) = ln.accept().unwrap();
         crate::util::tune_stream(&s);
         #[cfg(target_os = "macos")]
-        {
-            assert_eq!((&mut s).queued(), Some(0));
-            assert!((&mut s).window().unwrap() > 0);
-        }
+        assert_eq!(queued(&s), Some(0));
         Paced::new(&mut s).write_all(&d).unwrap();
         drop(s);
         assert!(t.join().unwrap() == want);
